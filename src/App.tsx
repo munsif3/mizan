@@ -301,6 +301,7 @@ export default function App() {
     failures: string[],
     extraNotes: string[] = [],
     scopedAccountId?: string,
+    overlappingRows = 0,
   ): ImportResult {
     const scopedAccount = scopedAccountId ? data.accounts.find((account) => account.id === scopedAccountId) : undefined;
     const scoped = scopedAccount
@@ -320,6 +321,7 @@ export default function App() {
       data.assetHoldings,
     );
     const fresh = filterNew(data.transactions, ruled);
+    const duplicates = ruled.length - fresh.length + overlappingRows;
     const needsReview = fresh.filter(needsClassificationReview).length;
     const importedMonths = importedMonthContext(fresh);
     const today = isoDateOf(new Date());
@@ -338,7 +340,7 @@ export default function App() {
     // routinely lands rows in two months while the ledger below shows one.
     // Say so, or the month we land on looks like it lost the other rows.
     const parts = [
-      `Imported ${fresh.length} transaction${fresh.length === 1 ? "" : "s"}; skipped ${ruled.length - fresh.length} duplicate${ruled.length - fresh.length === 1 ? "" : "s"}.`,
+      `Imported ${fresh.length} transaction${fresh.length === 1 ? "" : "s"}; skipped ${duplicates} duplicate${duplicates === 1 ? "" : "s"}.`,
       importedMonths.spreadNotice,
       needsReview ? `${needsReview} need a purpose or who they were for — open Sort to review them.` : "",
       ...extraNotes,
@@ -349,7 +351,7 @@ export default function App() {
       setLedgerFilters(EMPTY_LEDGER_FILTERS);
       setView("sort");
     }
-    return { imported: fresh.length, duplicates: ruled.length - fresh.length, needsReview, failures, coverageCandidates };
+    return { imported: fresh.length, duplicates, needsReview, failures, coverageCandidates };
   }
 
   function confirmImportedAccountCoverage(
@@ -432,6 +434,7 @@ export default function App() {
   ): Promise<ImportResult> {
     const parsed: Transaction[] = [];
     const failures: string[] = [];
+    let overlappingRows = 0;
     try {
       assertStatementFiles(files);
     } catch (error) {
@@ -442,12 +445,17 @@ export default function App() {
         const [parser] = parsersFor(file);
         if (!parser) throw new Error(`Unrecognized statement format: ${file.name}`);
         onProgress(`Parsing ${file.name}`);
-        parsed.push(...(await parser.parse(file, passwords[parser.id] ?? "")));
+        const rows = await parser.parse(file, passwords[parser.id] ?? "");
+        // Merge files by occurrence count before the shared import tail. Two
+        // overlapping statements observe the same purchases, not extra ones.
+        const additions = filterNew(parsed, rows);
+        overlappingRows += rows.length - additions.length;
+        parsed.push(...additions);
       } catch (error) {
         failures.push(`${file.name}: ${(error as Error).message}`);
       }
     }
-    return ingestTransactions(parsed, failures, [], scopedAccountId);
+    return ingestTransactions(parsed, failures, [], scopedAccountId, overlappingRows);
   }
 
   function updateMembers(members: Member[]) {

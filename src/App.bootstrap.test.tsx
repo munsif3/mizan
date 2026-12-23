@@ -5,7 +5,10 @@ import type { AuthState } from "./auth/authStore";
 import { addMonths, isoDateOf, monthLabel } from "./domain/dates";
 import type { AppData } from "./domain/types";
 import type { HouseholdMeta, UserProfile } from "./household/types";
+import type { AppPresentationModel } from "./app/AppPresentation";
+import { makeImportedTransaction } from "./import/importedTransaction";
 import { emptyData } from "./storage/schema";
+import type { ImportResult } from "./ui/ImportModal";
 
 const bootstrap = vi.hoisted(() => ({
   authState: { status: "signed-out", user: null, error: "" } as unknown,
@@ -16,6 +19,8 @@ const bootstrap = vi.hoisted(() => ({
   repositoryLoad: vi.fn(),
   repositorySave: vi.fn(),
   repositorySubscribe: vi.fn(),
+  present: vi.fn(),
+  parse: vi.fn(),
 }));
 
 vi.mock("./auth/authStore", async () => {
@@ -47,6 +52,24 @@ vi.mock("./household/firestoreRepository", async () => {
     },
   };
 });
+
+vi.mock("./app/AppPresentation", async () => {
+  const actual = await vi.importActual<typeof import("./app/AppPresentation")>("./app/AppPresentation");
+  return {
+    ...actual,
+    AppPresentation: ({ model }: { model: AppPresentationModel }) => {
+      bootstrap.present(model);
+      return <actual.AppPresentation model={model} />;
+    },
+  };
+});
+
+vi.mock("./import/registry", () => ({
+  parsersFor: () => [{
+    id: "test-statement", label: "Test statement", passwordLabel: "Password",
+    passwordPlaceholder: "Password", canHandle: () => true, parse: bootstrap.parse,
+  }],
+}));
 
 import App from "./App";
 
@@ -121,6 +144,7 @@ describe("signed-in startup bootstrap", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    bootstrap.parse.mockReset();
     window.history.replaceState(null, "", "/");
     localStorage.clear();
     bootstrap.authState = signedIn;
@@ -132,6 +156,19 @@ describe("signed-in startup bootstrap", () => {
     document.body.append(container);
     root = createRoot(container);
   });
+
+  function currentModel(): AppPresentationModel {
+    return bootstrap.present.mock.lastCall![0] as AppPresentationModel;
+  }
+
+  async function renderHousehold(data: AppData) {
+    bootstrap.loadUserProfile.mockResolvedValue(profile);
+    bootstrap.loadUserHouseholds.mockResolvedValue([]);
+    bootstrap.loadHouseholdMeta.mockResolvedValue(meta);
+    bootstrap.repositoryLoad.mockResolvedValue(data);
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(currentModel().session.data.settings.members[0]?.id).toBe("ana"));
+  }
 
   afterEach(async () => {
     await act(async () => root.unmount());
@@ -330,5 +367,49 @@ describe("signed-in startup bootstrap", () => {
     expect(container.textContent).toContain("Sign in to continue");
     expect(container.textContent).not.toContain("Balance");
     expect(bootstrap.repositorySubscribe).not.toHaveBeenCalled();
+  });
+
+  it("preserves repeated purchases through the shared import tail and re-imports safely", async () => {
+    await renderHousehold(householdData());
+    const row = makeImportedTransaction({
+      date: "2026-09-15", description: "PICKME RIDE", amount: 850,
+      account: "Test Card", direction: "debit",
+    });
+    let result!: ImportResult;
+    await act(async () => {
+      result = currentModel().actions.ledger.ingestTransactions([row, { ...row }], []);
+    });
+    expect(result).toMatchObject({ imported: 2, duplicates: 0 });
+    const recorded = currentModel().session.data.transactions;
+    expect(recorded.map((txn) => txn.id)).toEqual([row.id, `${row.id}_1`]);
+    expect(recorded.reduce((sum, txn) => sum + txn.amount, 0)).toBe(1700);
+    await act(async () => {
+      result = currentModel().actions.ledger.ingestTransactions([row, { ...row }], []);
+    });
+    expect(result).toMatchObject({ imported: 0, duplicates: 2 });
+    expect(currentModel().session.data.transactions).toEqual(recorded);
+  });
+
+  it("merges overlapping statement files without inflating their occurrence counts", async () => {
+    await renderHousehold(householdData());
+    const row = makeImportedTransaction({
+      date: "2026-09-15", description: "PICKME RIDE", amount: 850,
+      account: "Test Card", direction: "debit",
+    });
+    const files = [new File(["fixture"], "first.html"), new File(["fixture"], "overlap.html")];
+    bootstrap.parse.mockImplementation(async (file: File) =>
+      Array.from({ length: file.name === "first.html" ? 2 : 3 }, () => ({ ...row })));
+    let result!: ImportResult;
+    await act(async () => {
+      result = await currentModel().actions.ledger.importStatements(files, {}, () => undefined);
+    });
+    expect(result).toMatchObject({ imported: 3, duplicates: 2, failures: [] });
+    expect(new Set(currentModel().session.data.transactions.map((txn) => txn.id)).size).toBe(3);
+    expect(currentModel().session.notice).toContain("Imported 3 transactions; skipped 2 duplicates.");
+    await act(async () => {
+      result = await currentModel().actions.ledger.importStatements([...files].reverse(), {}, () => undefined);
+    });
+    expect(result).toMatchObject({ imported: 0, duplicates: 5, failures: [] });
+    expect(currentModel().session.data.transactions).toHaveLength(3);
   });
 });
