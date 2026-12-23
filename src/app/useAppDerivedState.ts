@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { transactionDisplayCurrency } from "../domain/accounts";
-import { computeAccountCoverage } from "../domain/accountCoverage";
+import { computeAccountCoverage, monthCompleteness } from "../domain/accountCoverage";
 import { detectSharedContributionCandidates } from "../domain/contributions";
 import { isoDateOf } from "../domain/dates";
 import { computeEfficiencySnapshot } from "../domain/efficiency";
@@ -49,7 +49,6 @@ export function useAppDerivedState({
   const completedMonthSummaries = useMemo(
     () => navigationMonths
       .filter((candidate) => candidate < todayMonth)
-      .slice(-3)
       .map((candidate) => computeMonthSummary(data, candidate, today)),
     [data, navigationMonths, todayMonth, todayKey],
   );
@@ -62,6 +61,10 @@ export function useAppDerivedState({
   const coverageRows = useMemo(
     () => computeAccountCoverage(data.accounts, data.settings.members, today),
     [data.accounts, data.settings.members, todayKey],
+  );
+  const selectedMonthCompleteness = useMemo(
+    () => monthCompleteness(data.accounts, data.settings.members, currentMonth, today),
+    [data.accounts, data.settings.members, currentMonth, todayKey],
   );
   const transferCandidates = useMemo(
     () => detectTransferCandidates(data.transactions, data.accounts, undefined, true),
@@ -129,6 +132,7 @@ export function useAppDerivedState({
     queue,
     history,
     coverageRows,
+    selectedMonthCompleteness,
     transferCandidates,
     contributionCandidates,
     incomeCandidateMap,

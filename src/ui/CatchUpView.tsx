@@ -1,5 +1,5 @@
 import { Check, Upload } from "lucide-react";
-import { computeAccountCoverage, statementDayForAccount, type AccountCoverageRow } from "../domain/accountCoverage";
+import { computeAccountCoverage, monthCompleteness, statementDayForAccount, type AccountCoverageRow } from "../domain/accountCoverage";
 import { isoDateOf } from "../domain/dates";
 import type { MonthSummary, Transfer } from "../domain/summary";
 import type { Account, Member, Transaction } from "../domain/types";
@@ -54,11 +54,12 @@ function accountSubline(
   transactions: Transaction[],
   today: Date,
 ): string {
+  if (row.account.cadence?.period === "manual") return "Manually tracked · does not block statement completeness";
   const count = accountTransactions(row.account, transactions).length;
   const statementDay = statementDayForAccount(row.account);
   if (row.status !== "current") {
     const readTo = row.throughDate ? `Read to ${dateLabel(row.throughDate)}` : "Not confirmed yet";
-    const usual = statementDay ? `statement usually arrives the ${ordinal(statementDay)}` : "statement arrival day not learned yet";
+    const usual = statementDay ? `statement usually closes the ${ordinal(statementDay)}` : "statement closing day unknown";
     return `${readTo} · ${usual}`;
   }
   const addedDays = daysSince(row.account.coverage?.confirmedAt, today);
@@ -118,7 +119,7 @@ function CoverageRow({
           </Button>
         </div>
       ) : (
-        <span className="catch-up-current-pill"><Check size={13} strokeWidth={3} aria-hidden="true" />Current</span>
+        <span className="catch-up-current-pill"><Check size={13} strokeWidth={3} aria-hidden="true" />{row.account.cadence?.period === "manual" ? "Manual" : "Current"}</span>
       )}
     </article>
   );
@@ -185,10 +186,17 @@ export function CatchUpView({
   onOpenImport: (accountId?: string) => void;
   onConfirmCoverage: (confirmations: AccountCoverageConfirmation[], source?: "statement" | "manual") => void;
 }) {
-  const rows = computeAccountCoverage(accounts, members, today);
+  const completeness = monthCompleteness(accounts, members, summary.month, today);
+  const rows = summary.isCurrentMonth ? computeAccountCoverage(accounts, members, today)
+    : completeness.rows.map((row): AccountCoverageRow => ({
+      account: row.account, ownerLabel: row.ownerLabel, throughDate: row.throughDate,
+      ageDays: null, nextExpectedDate: row.expectedDate,
+      status: row.status === "covered" || row.status === "manual" ? "current"
+        : row.status === "missing" ? "missing" : "stale",
+    }));
   const currentCount = rows.filter((row) => row.status === "current").length;
   const behindCount = rows.length - currentCount;
-  const month = monthLabel(today);
+  const month = monthLabel(new Date(`${summary.month}-01T12:00:00`));
   const hollowLabel = behindCount === 0
     ? "all boxes closed"
     : `${behindCount} hollow box${behindCount === 1 ? "" : "es"} left to close`;
@@ -199,9 +207,9 @@ export function CatchUpView({
         <div className="catch-up-header-copy">
           <span className="mz-eyebrow">Catch up · step 1 of the weekly close</span>
           <h1 className="mz-display-l">
-            {currentCount} of your {rows.length} account{rows.length === 1 ? "" : "s"} are read through {month}.
+            {currentCount} of your {rows.length} account{rows.length === 1 ? "" : "s"} have no coverage blockers for {month}.
           </h1>
-          <p className="mz-body">Statements arrive on a schedule. Mizan learned yours, so it can tell you what&apos;s late instead of waiting to be asked.</p>
+          <p className="mz-body">Confirmed coverage shows what has been checked. Expected availability is approximate: the statement closing day plus five days to fetch it.</p>
         </div>
         <div className="catch-up-progress" aria-label={`${currentCount} of ${rows.length} accounts current`}>
           <div className="catch-up-progress-boxes">

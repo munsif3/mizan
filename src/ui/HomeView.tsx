@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import { ChevronDown } from "lucide-react";
 import type { SettingsTarget } from "../app/settingsTarget";
-import { computeAccountCoverage, coverageLabel, dataIsBehind, unmeasuredExposure, type AccountCoverageRow } from "../domain/accountCoverage";
+import { computeAccountCoverage, coverageLabel, dataIsBehind, monthCompleteness, monthCompletenessLabel, unmeasuredExposure, type AccountCoverageRow } from "../domain/accountCoverage";
 import { assetTypeLabel } from "../domain/assets";
 import { commitmentExpectedAmount, commitmentMatchedTransactions } from "../domain/commitments";
 import { monthLabel } from "../domain/dates";
@@ -679,7 +679,7 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
           <p>
             {s.latestTransactionDate ? `Latest activity: ${s.latestTransactionDate}.` : "Add or import this month's activity."}
             {!s.isCurrentMonth
-              ? " This is a completed month."
+              ? ` ${freshnessLabel}.`
               : checkInDays === null
                 ? " Weekly check-in not recorded yet."
                 : checkInDays === 0
@@ -832,7 +832,17 @@ export function useHomeViewModel({
   const contributionSuggestions = contributionCandidates ?? [];
   const householdMembers = members ?? [];
   const today = todayProp ?? new Date();
-  const coverageRows = coverageRowsProp ?? computeAccountCoverage(accounts ?? [], householdMembers, today);
+  const trackedAccounts = accounts ?? coverageRowsProp?.map((row) => row.account) ?? [];
+  const completeness = monthCompleteness(trackedAccounts, householdMembers, s.month, today);
+  const measuredHistory = history.filter((item) => monthCompleteness(trackedAccounts, householdMembers, item.month, today).complete).slice(-3);
+  const coverageRows = s.isCurrentMonth
+    ? coverageRowsProp ?? computeAccountCoverage(trackedAccounts, householdMembers, today)
+    : completeness.rows.map((row): AccountCoverageRow => ({
+      account: row.account, ownerLabel: row.ownerLabel, throughDate: row.throughDate,
+      ageDays: null, nextExpectedDate: row.expectedDate,
+      status: row.status === "covered" || row.status === "manual" ? "current"
+        : row.status === "missing" ? "missing" : "stale",
+    }));
   const onTrack = s.projectedSaveRate >= s.targetSaveRate;
   const hasActivity = s.monthTransactions.length > 0;
   // One-member households have no beneficiary split or settlement to show.
@@ -840,7 +850,7 @@ export function useHomeViewModel({
   const movementRows = s.movementRows.filter((row) => row.value > 0 || row.delta !== 0);
   const coverageNeedsUpdate = coverageRows.some((row) => row.status !== "current");
   const waitingForCoverage = s.isCurrentMonth && coverageRows.length > 0 && coverageNeedsUpdate;
-  const dataNeedsUpdate = dataIsBehind(coverageRows, s);
+  const dataNeedsUpdate = dataIsBehind(coverageRows, s, completeness);
   const measurementExposure = s.isCurrentMonth
     ? unmeasuredExposure(coverageRows, history, today)
     : { amount: 0, throughDate: "", accounts: [] };
@@ -859,7 +869,7 @@ export function useHomeViewModel({
   const fixedCommitmentsNeedReview = s.attribution.fixedCommitments.unassigned > 0
     || s.attribution.fixedCommitments.purposeRows.some((row) => row.key === "uncategorized");
   const freshnessLabel = !s.isCurrentMonth
-    ? "Historical month"
+    ? `${monthLabel(s.month)} · ${completeness.complete ? "complete" : "provisional"} · ${monthCompletenessLabel(completeness)}`
     : coverageRows.length
       ? coverageLabel(coverageRows)
     : !s.latestTransactionDate
@@ -882,7 +892,9 @@ export function useHomeViewModel({
           ? `Update ${coverageNeedingUpdate[0]!.account.label}`
           : `Update ${coverageNeedingUpdate.length} accounts`,
         body: coverageNeedingUpdate.length === 1
-          ? coverageNeedingUpdate[0]!.status === "missing"
+          ? !s.isCurrentMonth
+            ? `${monthLabel(s.month)} is provisional: ${monthCompletenessLabel(completeness)}. Confirm coverage after checking the statement.`
+            : coverageNeedingUpdate[0]!.status === "missing"
             ? `${coverageNeedingUpdate[0]!.ownerLabel}'s account has never been confirmed. Add a statement or mark the date you've already checked.`
             : `${coverageNeedingUpdate[0]!.ownerLabel}'s account stops at ${coverageNeedingUpdate[0]!.throughDate}. Bring in the next statement to close the hollow part of this month.`
           : `${coverageNeedingUpdate.length} active accounts still have a hollow edge. Bring them up to date so this month is fully measured.`,
@@ -1069,7 +1081,7 @@ export function useHomeViewModel({
     financialValuesHidden, attentionItems,
     booksAttentionItems, visibleAttentionItems, showAllActions, setShowAllActions, onOpenTransactions, efficiency, onReviewEfficiency,
     onVerifyEfficiency, hasActiveEfficiencyPlan, hasActivity, fixedCommitmentsNeedReview, freshnessLabel, movementRows,
-    forecastIsDated, history, today, coverageRows, dataNeedsUpdate, measurementExposure, weeklyClose, onOpenWeeklyClose,
+    forecastIsDated, history: measuredHistory, today, coverageRows, completeness, dataNeedsUpdate, measurementExposure, weeklyClose, onOpenWeeklyClose,
     onMarkSettled, onUndoLastSettlement, canUndoLastSettlement,
   };
 }

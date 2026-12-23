@@ -1,8 +1,8 @@
 import type { CSSProperties } from "react";
-import { type AccountCoverageRow } from "../domain/accountCoverage";
+import { monthCompletenessLabel, type AccountCoverageRow, type MonthCompleteness } from "../domain/accountCoverage";
 import { monthLabel } from "../domain/dates";
 import { BalanceInstrument } from "./BalanceInstrument";
-import { Button, MoneyValue } from "./bits";
+import { Button, Disclosure, MoneyValue } from "./bits";
 import { useHomeViewModel, type HomeViewModel, type HomeViewProps } from "./HomeView";
 import type { HomeActionFamily } from "./homeActions";
 import { WeeklyRitualCard } from "./WeeklyClose";
@@ -46,17 +46,23 @@ function ordinal(day: number): string {
 export function BalanceConfidenceChip({
   rows,
   hasActivity,
+  completeness,
   title,
   onClick,
 }: {
   rows: AccountCoverageRow[];
   hasActivity: boolean;
+  completeness?: MonthCompleteness;
   title: string;
   onClick: () => void;
 }) {
   const current = rows.filter((row) => row.status === "current").length;
-  const state = !hasActivity ? "empty" : current === rows.length ? "full" : "partial";
-  const label = state === "empty"
+  const state = completeness
+    ? !completeness.rows.length ? "empty" : completeness.complete ? "full" : "partial"
+    : !hasActivity ? "empty" : current === rows.length ? "full" : "partial";
+  const label = completeness
+    ? !completeness.rows.length ? "Coverage unknown" : completeness.complete ? "Month complete" : "Month provisional"
+    : state === "empty"
     ? "Not yet measured"
     : state === "full"
       ? "Fully measured"
@@ -212,9 +218,10 @@ function Verdict({ model }: { model: HomeViewModel }) {
       </h1>
       {hasActivity && (
         <p className="balance-boundary mz-body-l">
+          {!s.isCurrentMonth && !model.completeness.complete && "Provisional totals. "}
           Measured, not projected — every rupee above traces to a statement line dated on or before{" "}
           <strong>{readableDate(s.latestTransactionDate)}</strong>.
-          {behind && exposedAccount && (
+          {behind && exposedAccount && exposure.amount > 0 && (
             <>
               {" "}{exposedAccount.ownerLabel}&apos;s {exposedAccount.account.label}{" "}
               {exposedAccount.status === "missing"
@@ -227,7 +234,7 @@ function Verdict({ model }: { model: HomeViewModel }) {
               of spending may still be missing.
             </>
           )}
-          {behind && !exposedAccount && " Recent account activity may still be missing."}
+          {behind && (!exposedAccount || exposure.amount === 0) && " Account coverage is incomplete; spending may still be missing."}
         </p>
       )}
     </div>
@@ -362,6 +369,27 @@ function BalanceContent({
 
   return (
     <main className="balance-view">
+        <section className="home-panel" aria-label="Selected month completeness">
+          <span className="mz-eyebrow">{fullMonthLabel(s.month)} · {model.completeness.complete ? "complete" : "provisional"}</span>
+          <p className="mz-body-s">{monthCompletenessLabel(model.completeness)}</p>
+          {model.completeness.rows.length > 0 && (
+            <Disclosure title="Account coverage for this month" defaultOpen={!s.isCurrentMonth && !model.completeness.complete}>
+              <div className="coverage-list">
+                {model.completeness.rows.map((row) => (
+                  <div className="coverage-row" key={row.account.id} data-status={row.status}>
+                    <strong>{row.account.label}</strong>
+                    <span>{row.status === "manual" ? "Manual · does not block" : row.status === "covered"
+                      ? `Covered through ${readableDate(row.requiredThroughDate)}`
+                      : `Needs coverage through ${readableDate(row.requiredThroughDate)} · ${row.throughDate ? `confirmed through ${readableDate(row.throughDate)}` : "not confirmed"}`}</span>
+                  </div>
+                ))}
+              </div>
+            </Disclosure>
+          )}
+          {model.completeness.rows.some((row) => row.status === "manual") && (
+            <p className="mz-body-s">Manually tracked accounts do not block statement completeness.</p>
+          )}
+        </section>
       <div className="balance-main">
         <Verdict model={model} />
         <BalanceInstrument

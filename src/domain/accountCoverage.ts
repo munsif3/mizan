@@ -1,4 +1,4 @@
-import { addDays, addMonths, dayInMonth, monthOf } from "./dates";
+import { addDays, addMonths, dayInMonth, isoDateOf, monthOf } from "./dates";
 import { accountActiveOn } from "./memberLifecycle";
 import { spendTotal, type MonthSummary } from "./summary";
 import type { Account, AccountCadence, Member, Transaction } from "./types";
@@ -18,6 +18,93 @@ export interface AccountCoverageRow {
   /** When the next statement is expected. Null for manual accounts, which never go stale. */
   nextExpectedDate: string | null;
   status: "current" | "stale" | "missing";
+}
+
+interface MonthCoverageRow {
+  account: Account;
+  ownerLabel: string;
+  throughDate: string;
+  requiredThroughDate: string;
+  /** Approximate availability: cycle close plus fetch grace, never an observed arrival. */
+  expectedDate: string | null;
+  status: "covered" | "waiting" | "overdue" | "missing" | "manual";
+}
+
+export interface MonthCompleteness {
+  month: string;
+  complete: boolean;
+  rows: MonthCoverageRow[];
+}
+
+/** Evidence for the selected calendar month, including accounts archived since then. */
+export function monthCompleteness(
+  accounts: Account[],
+  members: Member[],
+  month: string,
+  today: Date,
+): MonthCompleteness {
+  const date = isoDateOf(today);
+  const start = `${month}-01`;
+  const end = dayInMonth(month, 31);
+  const names = new Map(members.map((member) => [member.id, member.name]));
+  const rows: MonthCoverageRow[] = accounts
+    .filter((account) => (!account.activeFrom || account.activeFrom <= end)
+      && (!account.inactiveFrom || account.inactiveFrom > start)
+      && (!account.activeFrom || !account.inactiveFrom || account.activeFrom < account.inactiveFrom))
+    .map((account) => {
+      const requiredThroughDate = account.inactiveFrom && account.inactiveFrom <= end
+        ? addDays(account.inactiveFrom, -1) : end;
+      const throughDate = account.coverage?.throughDate ?? "";
+      const ownerLabel = account.owner === "joint" ? "Household"
+        : account.owner === "unassigned" ? "Funding owner unassigned"
+          : names.get(account.owner) ?? "Former member";
+      const base = { account, ownerLabel, throughDate, requiredThroughDate, expectedDate: null };
+      if (account.cadence?.period === "manual") return { ...base, status: "manual" as const };
+      if (throughDate >= requiredThroughDate && throughDate <= date) return { ...base, status: "covered" as const };
+
+      // Find the cycle that can cover this month's active interval. An older
+      // missing statement must not make a later month's deadline look earlier.
+      let cycleEnd: string | null = null;
+      if (account.cadence?.period === "weekly") {
+        if (throughDate && throughDate <= date) {
+          const days = Math.ceil((Date.parse(`${requiredThroughDate}T00:00:00Z`)
+            - Date.parse(`${throughDate}T00:00:00Z`)) / 86_400_000);
+          cycleEnd = addDays(throughDate, Math.max(1, Math.ceil(days / 7)) * 7);
+        }
+      } else {
+        const closingDay = account.cadence?.dueDay ?? statementDayForAccount(account)
+          ?? (throughDate && throughDate <= date ? Number(throughDate.slice(8, 10)) : undefined);
+        if (closingDay) {
+          cycleEnd = dayInMonth(monthOf(requiredThroughDate), closingDay);
+          if (cycleEnd < requiredThroughDate) cycleEnd = dayInMonth(addMonths(monthOf(requiredThroughDate), 1), closingDay);
+        }
+      }
+      const expectedDate = cycleEnd ? addDays(cycleEnd, COVERAGE_GRACE_DAYS) : null;
+      return {
+        ...base,
+        expectedDate,
+        status: expectedDate === null ? "missing" as const
+          : date > expectedDate ? "overdue" as const : "waiting" as const,
+      };
+    })
+    .sort((left, right) => left.account.label.localeCompare(right.account.label));
+  return {
+    month,
+    complete: month < monthOf(date) && rows.length > 0
+      && rows.every((row) => row.status === "covered" || row.status === "manual"),
+    rows,
+  };
+}
+
+/** Labels share the same evidence in Balance and The Books. */
+export function monthCompletenessLabel(result: MonthCompleteness): string {
+  if (!result.rows.length) return "coverage unknown · no tracked accounts";
+  const blockers = result.rows.filter((row) => row.status !== "covered" && row.status !== "manual");
+  if (!blockers.length) return result.complete ? "complete" : "month in progress";
+  return blockers.map((row) => row.status === "missing" ? `coverage missing for ${row.account.label}`
+    : `${row.status === "overdue" ? "overdue" : "waiting for"} ${row.account.label} (expected ~${new Intl.DateTimeFormat("en-GB", {
+      day: "numeric", month: "short", timeZone: "UTC",
+    }).format(new Date(`${row.expectedDate}T00:00:00Z`))})`).join("; ");
 }
 
 export interface UnmeasuredExposure {
@@ -104,7 +191,7 @@ function validStatementDay(value: number): number | undefined {
   return Number.isInteger(value) && value >= 1 && value <= 28 ? value : undefined;
 }
 
-/** Infer the usual arrival day from confirmed coverage edges. */
+/** Infer the usual closing day from confirmed coverage edges, not email arrival. */
 export function inferStatementDay(confirmedDates: string[]): number | undefined {
   const days = confirmedDates
     .map((date) => Number(date.slice(8, 10)))
@@ -143,12 +230,12 @@ export function unmeasuredExposure(
   if (!accounts.length) return { amount: 0, throughDate: "", accounts: [] };
 
   const currentMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
-  const completedMonths = history
-    .filter((summary) => summary.month < currentMonth)
-    .sort((left, right) => right.month.localeCompare(left.month))
-    .slice(0, 3);
-
   const amount = accounts.reduce((total, row) => {
+    const completedMonths = history
+      .filter((summary) => summary.month < currentMonth
+        && monthCompleteness([row.account], [], summary.month, today).complete)
+      .sort((left, right) => right.month.localeCompare(left.month))
+      .slice(0, 3);
     const accountLabel = row.account.label.trim().toLocaleLowerCase();
     const dailySpend = median(completedMonths.map((summary) => {
       const accountTransactions = summary.monthTransactions.filter((transaction) =>
@@ -198,7 +285,7 @@ export function computeAccountCoverage(
     .map((account) => {
       const throughDate = account.coverage?.throughDate ?? "";
       const ageDays = calendarAgeDays(throughDate, today);
-       const nextExpectedDate = nextExpectedCoverage(throughDate, account.cadence, statementDayForAccount(account));
+      const nextExpectedDate = nextExpectedCoverage(throughDate, account.cadence, statementDayForAccount(account));
       const overdue = nextExpectedDate !== null && date > addDays(nextExpectedDate, graceDays);
       return {
         account,
@@ -210,7 +297,8 @@ export function computeAccountCoverage(
         throughDate,
         ageDays,
         nextExpectedDate,
-        status: ageDays === null ? "missing" as const : overdue ? "stale" as const : "current" as const,
+        status: account.cadence?.period === "manual" ? "current" as const
+          : ageDays === null ? "missing" as const : overdue ? "stale" as const : "current" as const,
       };
     })
     .sort((left, right) => {
@@ -231,8 +319,9 @@ export function computeAccountCoverage(
 export function dataIsBehind(
   coverageRows: AccountCoverageRow[],
   month: { isCurrentMonth: boolean; dataAgeDays: number | null; dayNumber: number },
+  completeness?: MonthCompleteness,
 ): boolean {
-  if (!month.isCurrentMonth) return false;
+  if (!month.isCurrentMonth) return completeness ? !completeness.complete : false;
   if (coverageRows.length) return coverageRows.some((row) => row.status !== "current");
   return month.dataAgeDays === null ? month.dayNumber > 3 : month.dataAgeDays >= 7;
 }

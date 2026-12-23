@@ -107,7 +107,8 @@
 .accounted-segment.unmeasured { padding: 0; border: var(--ql-unmeasured-stroke); background: transparent; }
 .accounted-segment.left-in-plan { background: var(--ql-plan-hatch); color: var(--ql-muted); }
 .accounted-segment.left-in-plan strong { color: var(--ql-text); }
-.accounted-segment.saved { background: var(--ql-beam); color: var(--ql-text); }
+.accounted-segment.saved { background: var(--ql-beam); color: var(--ql-ink-surface); }
+.accounted-segment.saved span { opacity: 1; }
 .accounted-segment.danger { background: var(--ql-danger); color: var(--ql-on-ink-strong); }
 .accounted-segment.full { flex: 1 1 100%; }
 
