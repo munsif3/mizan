@@ -113,7 +113,10 @@ Open Import and choose files. Everything is processed in your browser.
   statement password and happens on-device.
 - **Manual entry** - add one-off transactions by hand.
 
-Duplicates are skipped automatically. New merchants land in the review queue; pick a category once
+Previously imported occurrences are skipped automatically, while genuine identical purchases within a
+statement are preserved. Selecting overlapping statements together does not add their shared rows twice.
+Without bank reference numbers, partial-day files cannot reliably separate overlap from identical new
+purchases; import a complete statement for that day. New merchants land in the review queue; pick a category once
 and a rule is created and applied everywhere. After a statement or CSV import, Mizan offers an explicit
 per-account coverage confirmation. The suggested date is the latest parsed transaction, so the user can
 correct it to the actual statement end; importing activity never silently claims that every account is current.

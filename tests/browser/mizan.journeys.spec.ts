@@ -245,6 +245,60 @@ test("signs in, creates a solo household, and finishes minimal onboarding", asyn
   await capture(page, testInfo, "solo-household-after-reload");
 });
 
+test("keeps September provisional until coverage is confirmed and persists month completion", async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date(2026, 9, 3, 12));
+  await setupSoloHousehold(page, testInfo);
+  await addAccount(page);
+
+  await openView(page, "Ledger");
+  await activate(page.locator(".page-actions").getByRole("button", { name: "Import activity" }));
+  const importDialog = page.getByRole("dialog", { name: "Import" });
+  await activate(importDialog.getByRole("tab", { name: "CSV export" }));
+  await importDialog.locator('input[type="file"]').setInputFiles({
+    name: "synthetic-september.csv", mimeType: "text/csv",
+    buffer: Buffer.from(`Date,Description,Amount,Account\n20/09/2026,${IMPORTED_MERCHANT},42.75,${ACCOUNT}`),
+  });
+  const csvDialog = page.getByRole("dialog", { name: "Import CSV" });
+  await activate(csvDialog.getByRole("button", { name: "Import 1 transaction" }));
+  await expect(csvDialog.getByText("Confirm account coverage", { exact: true })).toBeVisible();
+  await csvDialog.getByLabel(`${ACCOUNT} updated through`).fill("2026-09-04");
+  await activate(csvDialog.getByRole("button", { name: "Confirm coverage" }));
+  await activate(csvDialog.getByRole("button", { name: "Close", exact: true }));
+  await openView(page, "Balance");
+
+  const completeness = page.getByRole("region", { name: "Selected month completeness" });
+  await expect(completeness).toContainText(`waiting for ${ACCOUNT} (expected ~9 Oct)`);
+  await expect(balanceConfidenceChip(page)).toHaveText("Month provisional");
+  await expect(page.locator(".balance-boundary")).toContainText("Provisional totals");
+  const spendBefore = await balanceSpendMetric(page).getAttribute("aria-label");
+  const savedBefore = await page.locator(".balance-saved-value").textContent();
+  await assertNoSeriousAxeViolations(page);
+  await capture(page, testInfo, "september-provisional");
+
+  await activate(page.getByRole("button", { name: "Settings", exact: true }));
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await selectSettingsTab(settings, "accounts", "Accounts & rules");
+  await activate(settings.getByRole("list", { name: "Accounts" }).getByRole("button", { name: "Edit", exact: true }));
+  await enterText(settings.getByLabel(`${ACCOUNT} updated through`), "2026-09-30");
+  await activate(settings.getByRole("button", { name: "Save account" }));
+  await waitForCloudSave(page);
+  await activate(settings.getByRole("button", { name: "Close Settings" }));
+
+  await expect(completeness).toContainText("September 2026 · complete");
+  await expect(balanceConfidenceChip(page)).toHaveText("Month complete");
+  await expect(page.locator(".balance-boundary")).not.toContainText("Provisional totals");
+  await expect(balanceSpendMetric(page)).toHaveAttribute("aria-label", spendBefore!);
+  await expect(page.locator(".balance-saved-value")).toHaveText(savedBefore!);
+  await page.reload();
+  await waitForWorkspace(page);
+  await expect(balanceConfidenceChip(page)).toHaveText("Month complete");
+  await expect(completeness).toContainText("September 2026 · complete");
+  await assertNoSeriousAxeViolations(page);
+  await capture(page, testInfo, "september-complete-after-reload");
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(overflow).toBe(false);
+});
+
 test("imports activity, confirms coverage, classifies a merchant, and completes the weekly check-in", async ({ page }, testInfo) => {
   await setupSoloHousehold(page, testInfo);
   await addAccount(page);

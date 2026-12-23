@@ -4,6 +4,8 @@ import {
   coverageLabel,
   inferStatementDay,
   importedAccountCoverageCandidates,
+  monthCompleteness,
+  monthCompletenessLabel,
   statementDayForAccount,
   unmeasuredExposure,
   type AccountCoverageRow,
@@ -201,7 +203,7 @@ describe("account coverage", () => {
     expect(exposure.throughDate).toBe("2026-07-17");
   });
 
-  it("flags never-confirmed accounts and uses elapsed-month history only as a floor", () => {
+  it("does not estimate exposure from never-confirmed account history", () => {
     const card = account("card", "alex");
     const exposure = unmeasuredExposure([
       coverageRow(card, "missing"),
@@ -209,7 +211,7 @@ describe("account coverage", () => {
       historyMonth("2026-06", 30, [transaction("card", "2026-06-10", 3_000)]),
     ], new Date(2026, 6, 20));
 
-    expect(exposure.amount).toBe(2_000);
+    expect(exposure.amount).toBe(0);
     expect(exposure.throughDate).toBe("");
     expect(exposure.accounts[0]?.status).toBe("missing");
   });
@@ -228,7 +230,7 @@ describe("account coverage", () => {
     expect(exposure.amount).toBe(1_000);
   });
 
-  it("infers a statement arrival day from the median coverage edge and honors an override", () => {
+  it("infers a statement closing day from the median coverage edge and honors an override", () => {
     expect(inferStatementDay(["2026-01-03", "2026-02-04", "2026-03-03"])).toBe(3);
     expect(statementDayForAccount({
       ...account("card", "alex"),
@@ -241,5 +243,89 @@ describe("account coverage", () => {
       },
     })).toBe(3);
     expect(statementDayForAccount({ ...account("card", "alex"), statementDay: 17 })).toBe(17);
+  });
+});
+
+describe("selected-month completeness", () => {
+  const today = new Date(2026, 9, 3);
+  const month = "2026-09";
+
+  it("waits for the cycle covering month end, then completes after coverage confirmation", () => {
+    const card = { ...account("Test card", "alex", "2026-09-04"), cadence: { period: "monthly" as const, dueDay: 4 } };
+    const waiting = monthCompleteness([card], members, month, today);
+    expect(waiting.complete).toBe(false);
+    expect(waiting.rows[0]).toMatchObject({ status: "waiting", expectedDate: "2026-10-09", requiredThroughDate: "2026-09-30" });
+    expect(monthCompletenessLabel(waiting)).toContain("waiting for Test card (expected ~9 Oct)");
+    const covered = { ...card, coverage: { ...card.coverage!, throughDate: "2026-09-30" } };
+    expect(monthCompleteness([covered], members, month, today).complete).toBe(true);
+    expect(card.coverage?.throughDate).toBe("2026-09-04");
+  });
+
+  it("is overdue only after the availability grace, not on its last day", () => {
+    const card = { ...account("card", "alex", "2026-09-04"), cadence: { period: "monthly" as const, dueDay: 4 } };
+    expect(monthCompleteness([card], members, month, new Date(2026, 9, 9)).rows[0]?.status).toBe("waiting");
+    expect(monthCompleteness([card], members, month, new Date(2026, 9, 10)).rows[0]?.status).toBe("overdue");
+  });
+
+  it("keeps unknown schedules missing and uses an explicit closing day without prior coverage", () => {
+    const unknown = account("unknown", "alex");
+    expect(monthCompleteness([unknown], members, month, today).rows[0]).toMatchObject({ status: "missing", expectedDate: null });
+    expect(monthCompleteness([unknown], members, month, today).complete).toBe(false);
+    const configured = { ...unknown, statementDay: 4 };
+    expect(monthCompleteness([configured], members, month, today).rows[0]).toMatchObject({ status: "waiting", expectedDate: "2026-10-09" });
+  });
+
+  it("lists manual accounts without blocking the month or current freshness", () => {
+    const manual = { ...account("Cash", "alex"), cadence: { period: "manual" as const } };
+    const covered = account("Card", "alex", "2026-09-30");
+    const result = monthCompleteness([manual, covered], members, month, today);
+    expect(result.complete).toBe(true);
+    expect(result.rows.find((row) => row.account.id === "Cash")?.status).toBe("manual");
+    expect(computeAccountCoverage([manual], members, today)[0]?.status).toBe("current");
+  });
+
+  it("includes mid-month openings and archival with the last active day as the required edge", () => {
+    const result = monthCompleteness([
+      { ...account("opened", "alex", "2026-09-30"), activeFrom: "2026-09-15" },
+      { ...account("archived", "sam", "2026-09-14"), inactiveFrom: "2026-09-15" },
+      { ...account("old", "alex"), inactiveFrom: "2026-09-01" },
+      { ...account("future", "alex"), activeFrom: "2026-10-01" },
+    ], members, month, today);
+    expect(result.rows.map((row) => [row.account.id, row.requiredThroughDate, row.status])).toEqual([
+      ["archived", "2026-09-14", "covered"], ["opened", "2026-09-30", "covered"],
+    ]);
+    expect(result.complete).toBe(true);
+    expect(monthCompleteness([{ ...account("archived", "sam"), inactiveFrom: "2026-09-15" }], members, month, today).complete).toBe(false);
+  });
+
+  it("handles year boundaries, leap-month closing days, and much older coverage", () => {
+    const card = { ...account("card", "alex", "2025-11-04"), cadence: { period: "monthly" as const, dueDay: 4 } };
+    expect(monthCompleteness([card], members, "2025-12", new Date(2026, 0, 3)).rows[0]?.expectedDate).toBe("2026-01-09");
+    const end = { ...card, cadence: { period: "monthly" as const, dueDay: 31 } };
+    expect(monthCompleteness([end], members, "2024-02", new Date(2024, 2, 3)).rows[0]?.expectedDate).toBe("2024-03-05");
+  });
+
+  it("uses a weekly cycle capable of covering the month end", () => {
+    const card = { ...account("weekly", "alex", "2026-09-23"), cadence: { period: "weekly" as const } };
+    expect(monthCompleteness([card], members, month, today).rows[0]).toMatchObject({ status: "waiting", expectedDate: "2026-10-05" });
+  });
+
+  it("does not call unregistered, current, or future months complete", () => {
+    expect(monthCompleteness([], members, month, today).complete).toBe(false);
+    expect(monthCompletenessLabel(monthCompleteness([], members, month, today))).toContain("coverage unknown");
+    const manual = { ...account("Cash", "alex"), cadence: { period: "manual" as const } };
+    expect(monthCompleteness([manual], members, "2026-10", today).complete).toBe(false);
+    expect(monthCompleteness([manual], members, "2026-11", today).complete).toBe(false);
+    const future = account("card", "alex", "2026-10-31");
+    expect(monthCompleteness([future], members, month, today).complete).toBe(false);
+  });
+
+  it("uses only account-complete months for the exposure baseline", () => {
+    const card = account("card", "alex", "2026-06-10");
+    const exposure = unmeasuredExposure([coverageRow(card, "stale", "2026-06-10")], [
+      historyMonth("2026-05", 31, [transaction("card", "2026-05-10", 3_100)]),
+      historyMonth("2026-06", 30, [transaction("card", "2026-06-01", 300_000)]),
+    ], new Date(2026, 6, 1));
+    expect(exposure.amount).toBe(3_000); // 21 days at May's 100/day, rounded up.
   });
 });

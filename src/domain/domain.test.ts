@@ -144,15 +144,15 @@ describe("rules engine", () => {
 });
 
 describe("dedupe", () => {
-  it("skips transactions already imported and duplicates within a batch", () => {
+  it("skips existing occurrences and preserves repeated purchases within a statement", () => {
     const existing = [txn({})];
     const incoming = [
       txn({ id: "other-id" }), // same signature as existing
       txn({ id: "t3", amount: 999 }),
-      txn({ id: "t4", amount: 999 }), // duplicate within batch
+      txn({ id: "t4", amount: 999 }), // a second genuine purchase
     ];
     const fresh = filterNew(existing, incoming);
-    expect(fresh).toHaveLength(1);
+    expect(fresh).toHaveLength(2);
     expect(fresh[0]!.amount).toBe(999);
   });
 

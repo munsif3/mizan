@@ -437,7 +437,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
     lastCheckInByHousehold, notice, householdMeta, syncStatus, auth, weeklyCloses, saveWeeklyClose, setWeeklyCloses,
   } = model.session;
   const {
-    today, todayMonth, navigationMonths, currentMonth, summary, completedMonthSummaries, efficiency, queue, history, coverageRows, transferCandidates,
+    today, todayMonth, navigationMonths, currentMonth, summary, completedMonthSummaries, efficiency, queue, history, coverageRows, selectedMonthCompleteness, transferCandidates,
     contributionCandidates, incomeCandidateMap, incomeLinkedIds, money, transactionMoney, percent,
   } = model.derived;
   const {
@@ -626,6 +626,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
                 <BalanceConfidenceChip
                   rows={coverageRows}
                   hasActivity={hasActivity}
+                  completeness={selectedMonthCompleteness}
                   title={syncLabel}
                   onClick={() => openSettings({ tab: "sync", section: "access" })}
                 />

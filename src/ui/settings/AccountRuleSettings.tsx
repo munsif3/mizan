@@ -299,7 +299,7 @@ export function AccountRuleSettings({
                   />
                 </label>
                 <label className="field">
-                  <span>Statement day</span>
+                  <span>Statement closing day</span>
                   <input
                     aria-label={`${accountDraft.label || "Account"} statement day`}
                     type="number"
@@ -319,10 +319,10 @@ export function AccountRuleSettings({
                       });
                     }}
                   />
-                  <small>Usually arrives. Clear it to use confirmed coverage dates.</small>
+                  <small>Period end, not email arrival. Clear it to use confirmed coverage dates; availability allows five days after closing.</small>
                 </label>
                 <label className="field">
-                  <span>Statement arrives</span>
+                  <span>Statement cadence</span>
                   <select
                     aria-label={`${accountDraft.label || "Account"} statement cadence`}
                     value={accountDraft.cadence?.period ?? "monthly"}

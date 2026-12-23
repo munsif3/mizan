@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { computeMonthSummary } from "../domain/summary";
 import { isoDateOf, monthOf } from "../domain/dates";
+import { monthCompleteness } from "../domain/accountCoverage";
 import type { EfficiencySnapshot } from "../domain/efficiency";
 import type { AppData, EfficiencyOpportunity } from "../domain/types";
 import { emptyData } from "../storage/schema";
@@ -317,7 +318,9 @@ describe("HomeView spending attribution", () => {
 
   it("aggregates stale accounts and keeps forecast blockers ahead of the weekly check-in", async () => {
     const data = fixture();
-    const today = new Date();
+    // The backlog includes an at-risk forecast, which this fixture produces
+    // early in the month. Keep that scenario independent of the test-run date.
+    const today = new Date(2026, 6, 1);
     const todayDate = isoDateOf(today);
     data.transactions = data.transactions.map((transaction, index) => ({
       ...transaction,
@@ -330,6 +333,7 @@ describe("HomeView spending attribution", () => {
     root = createRoot(container);
     const sharedProps = {
       summary,
+      today,
       accounts: data.accounts,
       members: data.settings.members,
       money: () => "Hidden",
@@ -718,6 +722,53 @@ describe("HomeView spending attribution", () => {
       />,
     ));
     expect(container.textContent).toBe("Fully measured");
+    expect(container.querySelector("button")?.title).toBe("Synced");
+  });
+
+  it("shows selected-month waiting and provisional totals, then completes without changing amounts", async () => {
+    const data = fixture();
+    const today = new Date(2026, 9, 3);
+    data.transactions = data.transactions.map((transaction) => ({ ...transaction, date: transaction.date.replace("2026-07", "2026-09") }));
+    data.accounts = data.accounts.map((account, index) => ({
+      ...account,
+      cadence: { period: "monthly", dueDay: 4 },
+      coverage: { throughDate: index === 0 ? "2026-09-30" : "2026-09-04", confirmedAt: "2026-10-03T12:00:00Z", confirmedByUid: "u1", source: "manual" },
+    }));
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const props = {
+      summary: computeMonthSummary(data, "2026-09", today), today,
+      accounts: data.accounts, members: data.settings.members,
+      money: (value: number) => `LKR ${value}`, lastCheckInAt: "",
+      onOpenSettings: () => {}, onOpenImport: () => {}, onReviewQueue: () => {},
+      onCompleteCheckIn: () => {}, onConfirmIncome: () => {}, onOpenBooks: () => {},
+    };
+    await act(async () => root?.render(<BalanceView {...props} />));
+    expect(container.textContent).toContain("waiting for Sam Card (expected ~9 Oct)");
+    expect(container.textContent).toContain("Provisional totals");
+    const amount = container.querySelector(".balance-saved-value")?.textContent;
+    const updated = data.accounts.map((account) => ({ ...account, coverage: { ...account.coverage!, throughDate: "2026-09-30" } }));
+    await act(async () => root?.render(<BalanceView {...props} accounts={updated} />));
+    expect(container.querySelector('[aria-label="Selected month completeness"]')?.textContent).toContain("September 2026 · complete");
+    expect(container.textContent).not.toContain("Provisional totals");
+    expect(container.querySelector(".balance-saved-value")?.textContent).toBe(amount);
+  });
+
+  it("uses selected-month evidence in the header chip even when current accounts are fresh", async () => {
+    const data = fixture();
+    const today = new Date(2026, 9, 3);
+    const accounts = data.accounts.map((account) => ({ ...account, cadence: { period: "monthly" as const, dueDay: 4 },
+      coverage: { throughDate: "2026-09-04", confirmedAt: "2026-09-05T12:00:00Z", confirmedByUid: "u1", source: "manual" as const } }));
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const props = { rows: [], hasActivity: true, title: "Synced", onClick: () => {} };
+    await act(async () => root?.render(<BalanceConfidenceChip {...props} completeness={monthCompleteness(accounts, data.settings.members, "2026-09", today)} />));
+    expect(container.textContent).toBe("Month provisional");
+    const updated = accounts.map((account) => ({ ...account, coverage: { ...account.coverage, throughDate: "2026-09-30" } }));
+    await act(async () => root?.render(<BalanceConfidenceChip {...props} completeness={monthCompleteness(updated, data.settings.members, "2026-09", today)} />));
+    expect(container.textContent).toBe("Month complete");
     expect(container.querySelector("button")?.title).toBe("Synced");
   });
 

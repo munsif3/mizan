@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyData } from "../storage/schema";
+import { computeMonthSummary } from "./summary";
 import {
   closeInvalidEfficiencyPlans,
   computeEfficiencySnapshot,
@@ -58,6 +59,25 @@ function household(): AppData {
 }
 
 describe("computeEfficiencySnapshot", () => {
+  it("excludes incomplete registered-account months from baselines and blocks past-month advice", () => {
+    const data = household();
+    data.accounts = [{
+      id: "card", label: "Card", owner: "alex", beneficiaryDefault: "owner", match: [],
+      coverage: { throughDate: "2026-08-15", confirmedAt: "2026-08-16T00:00:00Z", confirmedByUid: "u1", source: "manual" },
+    }];
+    data.transactions = ["2026-05", "2026-06", "2026-07", "2026-08", "2026-09"].map((month) =>
+      transaction(month, `${month}-10`, "STREAMING", 100));
+    const before = computeMonthSummary(data, "2026-09", new Date(2026, 9, 3));
+    const snapshot = computeEfficiencySnapshot(data, "2026-09", new Date(2026, 9, 3));
+    expect(snapshot.baselineMonths).toEqual(["2026-05", "2026-06", "2026-07"]);
+    expect(snapshot.readiness).toBe("needs_current_data");
+    expect(snapshot.opportunities).toEqual([]);
+    data.accounts[0]!.coverage!.throughDate = "2026-09-30";
+    const complete = computeEfficiencySnapshot(data, "2026-09", new Date(2026, 9, 3));
+    expect(complete.readiness).toBe("ready");
+    expect(complete.baselineMonths).toContain("2026-08");
+    expect(computeMonthSummary(data, "2026-09", new Date(2026, 9, 3))).toEqual(before);
+  });
   it("finds beneficiary-aware recurring spend and excludes non-spend movements", () => {
     const data = household();
     for (const month of ["2026-03", "2026-04", "2026-05", "2026-06"]) {

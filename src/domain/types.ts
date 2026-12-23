@@ -189,7 +189,7 @@ export interface Account {
   coverage?: AccountCoverage;
   /** Statement rhythm. Absent means monthly, the common case for a bank statement. */
   cadence?: AccountCadence;
-  /** The usual statement arrival day, constrained to the reliable 1–28 range. */
+  /** The usual statement closing day, constrained to the reliable 1–28 range. */
   statementDay?: number;
   /** Internal provenance so a later coverage confirmation does not replace a manual override. */
   statementDaySource?: "inferred" | "manual";
@@ -206,7 +206,7 @@ interface AccountCoverage {
   confirmedAt: string;
   confirmedByUid: string;
   source: "statement" | "manual";
-  /** Retained evidence used to infer a stable statement arrival day. */
+  /** Retained evidence used to infer a stable statement closing day. */
   confirmedDates?: string[];
 }
 

@@ -4,7 +4,7 @@ import { commitmentActive, commitmentSpendAmount } from "./commitments";
 import { addMonths, daysInMonth, isoDateOf, monthOf } from "./dates";
 import { stableHash } from "./ids";
 import { cleanMerchant, matchingRuleKey } from "./rules";
-import { computeAccountCoverage, dataIsBehind } from "./accountCoverage";
+import { computeAccountCoverage, dataIsBehind, monthCompleteness } from "./accountCoverage";
 import { computeMonthSummary, isSpend, needsClassificationReview, transactionSpendAmount } from "./summary";
 import type {
   AppData,
@@ -278,12 +278,14 @@ export function computeEfficiencySnapshot(data: AppData, month: string, today: D
   const todayMonth = isoDateOf(today).slice(0, 7);
   const summary = computeMonthSummary(data, month, today);
   const spendFacts = facts(data);
-  const windowMonths = completedWindow(month, todayMonth);
+  const windowMonths = completedWindow(month, todayMonth).filter((candidate) => !data.accounts.length
+    || monthCompleteness(data.accounts, data.settings.members, candidate, today).complete);
   const monthsWithSpend = windowMonths.filter((item) => spendFacts.some((fact) => fact.month === item));
   const baselineMonths = monthsWithSpend.slice(-6);
   const currentDataIncomplete = dataIsBehind(
     computeAccountCoverage(data.accounts, data.settings.members, today),
     summary,
+    data.accounts.length ? monthCompleteness(data.accounts, data.settings.members, month, today) : undefined,
   );
   // Only merchants Mizan is still asking about block a comparison. The review
   // tail is left unclassified on purpose, so testing every row here would hold
@@ -297,16 +299,16 @@ export function computeEfficiencySnapshot(data: AppData, month: string, today: D
         ? "building_baseline"
         : "ready";
   const readinessReason = readiness === "needs_current_data"
-    ? "Import recent activity before trusting trend recommendations."
+    ? "Confirm this month's account coverage before trusting trend recommendations."
     : readiness === "needs_classification"
       ? "Classify this month's spending before comparing it with earlier months."
       : readiness === "building_baseline"
-        ? `Mizan has ${baselineMonths.length} of the 3 completed months needed for trend recommendations.`
-        : `Based on ${baselineMonths.length} completed months of classified recorded spending.`;
+        ? `Mizan has ${baselineMonths.length} of the 3 ${data.accounts.length ? "coverage-complete" : "elapsed"} months needed for trend recommendations.`
+        : `Based on ${baselineMonths.length} ${data.accounts.length ? "coverage-complete" : "elapsed"} months of classified recorded spending.${data.accounts.length ? "" : " Account coverage is unverified."}`;
   const targetGap = Math.max(0, summary.projectedSpend - summary.targetSpend);
   const opportunities: EfficiencyOpportunity[] = [];
 
-  if (baselineMonths.length >= 3) {
+  if (baselineMonths.length >= 3 && !currentDataIncomplete) {
     const recurringMonths = windowMonths.slice(-4);
     for (const group of merchantGroups(spendFacts)) {
       const observed = recurringMonths
@@ -372,7 +374,7 @@ export function computeEfficiencySnapshot(data: AppData, month: string, today: D
     }
   }
 
-  const trendAllowed = baselineMonths.length >= 3 && (!summary.isCurrentMonth || readiness === "ready");
+  const trendAllowed = baselineMonths.length >= 3 && readiness === "ready";
   if (trendAllowed) {
     const currentFacts = spendFacts.filter((fact) => fact.month === month);
     const subjects = new Map<string, Extract<EfficiencySubject, { type: "category" }>>();
@@ -453,6 +455,7 @@ export function computeEfficiencySnapshot(data: AppData, month: string, today: D
 
   const awaitingVerification: EfficiencyOpportunity[] = [];
   for (const plan of data.efficiencyPlans.filter((item) => item.state === "planned" && item.targetMonth && item.targetMonth < todayMonth)) {
+    if (data.accounts.length && !monthCompleteness(data.accounts, data.settings.members, plan.targetMonth!, today).complete) continue;
     const targetHasUnresolvedSpend = data.transactions.some(
       (transaction) => monthOf(transaction.date) === plan.targetMonth && needsClassificationReview(transaction),
     );
