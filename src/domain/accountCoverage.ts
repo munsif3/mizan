@@ -72,7 +72,7 @@ export function monthCompleteness(
           cycleEnd = addDays(throughDate, Math.max(1, Math.ceil(days / 7)) * 7);
         }
       } else {
-        const closingDay = account.cadence?.dueDay ?? statementDayForAccount(account)
+        const closingDay = account.cadence?.dueDay ?? closingDayForAccount(account)
           ?? (throughDate && throughDate <= date ? Number(throughDate.slice(8, 10)) : undefined);
         if (closingDay) {
           cycleEnd = dayInMonth(monthOf(requiredThroughDate), closingDay);
@@ -214,6 +214,45 @@ export function statementDayForAccount(account: Account): number | undefined {
 }
 
 /**
+ * The closing day used to expect the next statement. `statementDay` stops at 28 so
+ * that it exists in every month, which would put a month-end statement a whole
+ * cycle late. When every confirmed edge is the last day of its month, the account
+ * closes at month end; `dayInMonth` clamps 31 to whatever that month has. That
+ * includes edges a person vouched for: "Nothing new" and bank texts both cover a
+ * month to its end, and must not make the next month look a cycle away.
+ */
+export function closingDayForAccount(account: Account): number | undefined {
+  if (account.statementDaySource !== "manual" && account.coverage?.throughDate) {
+    const dates = [...(account.coverage.confirmedDates ?? []), account.coverage.throughDate];
+    if (dates.every((date) => date === dayInMonth(monthOf(date), 31))) return 31;
+  }
+  return statementDayForAccount(account);
+}
+
+export interface CoverageAudit {
+  confirmedAt: string;
+  confirmedByUid: string;
+  source: "statement" | "manual";
+}
+
+/** Record that an account is reviewed through a date, learning its usual closing day from statement edges. */
+export function confirmAccountCoverage(account: Account, throughDate: string, audit: CoverageAudit): Account {
+  const confirmedDates = [...new Set([
+    ...(account.coverage?.confirmedDates ?? []),
+    ...(account.coverage?.throughDate ? [account.coverage.throughDate] : []),
+    ...(audit.source === "statement" ? [throughDate] : []),
+  ])];
+  const inferred = audit.source === "statement" ? inferStatementDay(confirmedDates) : undefined;
+  return {
+    ...account,
+    ...(account.statementDaySource === "manual" || !inferred
+      ? {}
+      : { statementDay: inferred, statementDaySource: "inferred" as const }),
+    coverage: { throughDate, ...audit, ...(confirmedDates.length ? { confirmedDates } : {}) },
+  };
+}
+
+/**
  * Conservative, presentational-only bound for spending that may sit beyond the
  * confirmed edge of active account coverage.
  *
@@ -285,7 +324,7 @@ export function computeAccountCoverage(
     .map((account) => {
       const throughDate = account.coverage?.throughDate ?? "";
       const ageDays = calendarAgeDays(throughDate, today);
-      const nextExpectedDate = nextExpectedCoverage(throughDate, account.cadence, statementDayForAccount(account));
+      const nextExpectedDate = nextExpectedCoverage(throughDate, account.cadence, closingDayForAccount(account));
       const overdue = nextExpectedDate !== null && date > addDays(nextExpectedDate, graceDays);
       return {
         account,

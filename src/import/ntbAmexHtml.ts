@@ -1,5 +1,8 @@
+import { toISODate } from "../domain/dates";
+import type { StatementSection } from "../domain/statementEvidence";
 import type { Transaction } from "../domain/types";
 import { makeImportedTransaction } from "./importedTransaction";
+import type { ParsedStatement } from "./types";
 
 const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 
@@ -87,6 +90,10 @@ function extractStatementPeriod(html: string): { start: PeriodBoundary; end: Per
   return { start, end };
 }
 
+function boundaryDate(boundary: PeriodBoundary): string {
+  return toISODate(`${boundary.year}-${boundary.month + 1}-${boundary.day}`);
+}
+
 /** Every (month, year) pair the statement period spans, in order. */
 function monthYearsInPeriod(period: { start: PeriodBoundary; end: PeriodBoundary }): Map<number, number> {
   const map = new Map<number, number>();
@@ -121,9 +128,10 @@ function resolveShortDate(shortDate: string | undefined, monthYears: Map<number,
  * data. Debit and credit rows are both retained: purchases are spend, while
  * payments/refunds remain visible account credits and can pair with the paying
  * bank-account leg. `txDate` has no year of its own, so it's resolved against
- * the statement's own period.
+ * the statement's own period, which is also returned per card as the evidence of
+ * what the statement covers. Rows printed outside that period keep their dates.
  */
-export function parseCardStatement(html: string, fallbackAccount: string): Transaction[] {
+export function parseCardStatement(html: string, fallbackAccount: string): ParsedStatement {
   const cardBlocks = extractJsonArray(html, "cardTransactionsDataList") as CardBlock[] | null;
   if (!cardBlocks) {
     throw new Error("Decrypted the file, but could not find card transaction data in a known format.");
@@ -131,10 +139,16 @@ export function parseCardStatement(html: string, fallbackAccount: string): Trans
   const period = extractStatementPeriod(html);
   const monthYears = period ? monthYearsInPeriod(period) : new Map<number, number>();
 
+  const statedPeriod = period ? { start: boundaryDate(period.start), end: boundaryDate(period.end) } : {};
   const transactions: Transaction[] = [];
+  const sections: StatementSection[] = [];
   let rejectedRows = 0;
   for (const block of cardBlocks) {
     const account = block.cardNo ? `NTB ${block.cardNo}` : fallbackAccount;
+    // An unnamed card or a missing row list is a format surprise, not a quiet
+    // month: keep whatever rows it has, but do not offer its period as evidence.
+    const readable = Boolean(block.cardNo) && Array.isArray(block.consumerTransactions);
+    sections.push({ account, ...(readable ? statedPeriod : {}) });
     for (const txn of block.consumerTransactions ?? []) {
       if (txn.crDr !== "Dr" && txn.crDr !== "Cr") continue;
       const date = resolveShortDate(txn.txDate, monthYears);
@@ -159,8 +173,8 @@ export function parseCardStatement(html: string, fallbackAccount: string): Trans
     throw new Error(`Found ${rejectedRows} card transaction${rejectedRows === 1 ? "" : "s"} that could not be read safely.`);
   }
 
-  if (!transactions.length) {
+  if (!transactions.length && !sections.some((section) => section.end)) {
     throw new Error("Decrypted the file, but found no card transactions to import.");
   }
-  return transactions;
+  return { transactions, sections };
 }

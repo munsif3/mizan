@@ -8,10 +8,10 @@ import { monthLabel } from "../domain/dates";
 import type { PortionResolution } from "../domain/income";
 import type { IncomeCandidate } from "../domain/incomeMatch";
 import type { SharedContributionCandidate } from "../domain/contributions";
+import type { MonthlyCloseState } from "../domain/monthlyClose";
 import type { EfficiencySnapshot } from "../domain/efficiency";
 import type { MonthSummary, Transfer } from "../domain/summary";
 import type { Account, CategoryKey, EfficiencyOpportunity, Member, MemberId } from "../domain/types";
-import type { WeeklyCloseBalanceState } from "./WeeklyClose";
 import { Button, Disclosure, DrilldownAmount, MoneyValue } from "./bits";
 import {
   HOME_ACTION_PRIORITY,
@@ -19,7 +19,9 @@ import {
   rankHomeActions,
   type AppActionTarget,
   type HomeAction,
+  type HomeActionFamily,
 } from "./homeActions";
+
 interface HomeTransactionFilters {
   category?: CategoryKey;
   beneficiary?: "household" | "unassigned" | MemberId;
@@ -436,7 +438,6 @@ interface HomeDetailModel {
   fixedCommitmentsNeedReview: boolean;
   onOpenSettings: (target?: SettingsTarget) => void;
   freshnessLabel: string;
-  checkInDays: number | null;
   movementRows: MonthSummary["movementRows"];
   coverageRows: AccountCoverageRow[];
 }
@@ -456,7 +457,7 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
   const {
     summary: s, money, percent, financialValuesHidden, solo, onOpenTransactions, efficiency, hasActiveEfficiencyPlan,
     onReviewEfficiency, onVerifyEfficiency, hasActivity, fixedCommitmentsNeedReview,
-    onOpenSettings, freshnessLabel, checkInDays, movementRows, coverageRows,
+    onOpenSettings, freshnessLabel, movementRows, coverageRows,
   } = model;
 
   if (section === "efficiency") {
@@ -680,11 +681,7 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
             {s.latestTransactionDate ? `Latest activity: ${s.latestTransactionDate}.` : "Add or import this month's activity."}
             {!s.isCurrentMonth
               ? ` ${freshnessLabel}.`
-              : checkInDays === null
-                ? " Weekly check-in not recorded yet."
-                : checkInDays === 0
-                  ? " Reviewed today."
-                  : ` Reviewed ${checkInDays} day${checkInDays === 1 ? "" : "s"} ago.`}
+              : ""}
           </p>
           {s.isCurrentMonth && coverageRows.length > 0 && (
             <div className="coverage-list" aria-label="Account update coverage">
@@ -768,14 +765,14 @@ export interface HomeViewProps {
   money: (value: number) => string;
   percent?: (value: number, digits?: number) => string;
   financialValuesHidden?: boolean;
-  lastCheckInAt: string;
   onOpenSettings: (target?: SettingsTarget) => void;
   onOpenImport: () => void;
   onOpenCatchUp?: () => void;
-  weeklyClose?: WeeklyCloseBalanceState;
-  onOpenWeeklyClose?: () => void;
+  /** The month worth acting on now, and what it needs. */
+  monthlyClose?: MonthlyCloseState;
+  onOpenMonthlyClose?: () => void;
+  showSettlement?: boolean;
   onReviewQueue: () => void;
-  onCompleteCheckIn: () => void;
   onMarkSettled?: (transfer: Transfer) => void | Promise<void>;
   onUndoLastSettlement?: () => void | Promise<void>;
   canUndoLastSettlement?: boolean;
@@ -800,14 +797,13 @@ export function useHomeViewModel({
   money,
   percent = (value, digits = 1) => `${value.toFixed(digits)}%`,
   financialValuesHidden = false,
-  lastCheckInAt,
   onOpenSettings,
   onOpenImport,
   onOpenCatchUp,
-  weeklyClose,
-  onOpenWeeklyClose,
+  monthlyClose,
+  onOpenMonthlyClose,
+  showSettlement = true,
   onReviewQueue,
-  onCompleteCheckIn,
   onMarkSettled,
   onUndoLastSettlement,
   canUndoLastSettlement = false,
@@ -854,12 +850,6 @@ export function useHomeViewModel({
   const measurementExposure = s.isCurrentMonth
     ? unmeasuredExposure(coverageRows, history, today)
     : { amount: 0, throughDate: "", accounts: [] };
-  const checkInTimestamp = Date.parse(lastCheckInAt);
-  const checkInDays = Number.isFinite(checkInTimestamp)
-    ? Math.max(0, Math.floor((Date.now() - checkInTimestamp) / 86_400_000))
-    : null;
-  const weeklyCheckInDue = s.isCurrentMonth && (checkInDays === null || checkInDays >= 7);
-  const checkInReady = !dataNeedsUpdate && s.unresolvedCount === 0;
   // With no activity there is genuinely nothing to project from. Stale data is a
   // different case: the number is computable, just based on older evidence. Hiding
   // it there withheld the one figure that brings a drifting household back, exactly
@@ -981,23 +971,6 @@ export function useHomeViewModel({
         onSelect: () => onConfirmIncome(item, candidates.get(item.portion.id)),
       },
     })),
-    ...(weeklyCheckInDue
-      ? [{
-          id: "weekly-check-in",
-          family: "weekly_check_in" as const,
-          priority: HOME_ACTION_PRIORITY.weekly_check_in,
-          estimateMinutes: homeActionEstimateMinutes("weekly_check_in"),
-          title: "Complete this week's money check-in",
-          body: checkInReady
-            ? "The statements are current and this month's categories are clean. Close the week while the picture is clear."
-            : "Answer the remaining statement and naming gaps, or close the week with those gaps stated plainly.",
-          target: {
-            kind: "button" as const,
-            label: checkInReady ? "Close the week" : "Close the week anyway",
-            onSelect: onCompleteCheckIn,
-          },
-        }]
-      : []),
     ...contributionSuggestions.map((candidate): HomeAction => {
       const contributor = householdMembers.find((member) => member.id === candidate.contributorMemberId)?.name ?? "Household member";
       return {
@@ -1072,21 +1045,27 @@ export function useHomeViewModel({
         }]
       : []),
   ]);
-  const booksAttentionItems = attentionItems.slice(1);
-  const visibleAttentionItems = showAllActions ? booksAttentionItems : booksAttentionItems.slice(0, 3);
+  const visibleAttentionItems = showAllActions ? attentionItems : attentionItems.slice(0, 3);
 
   return {
     s, onTrack, forecastReady, onOpenImport, onOpenSettings, onReviewQueue,
-    checkInDays, money, percent, solo,
+    money, percent, solo, showSettlement,
     financialValuesHidden, attentionItems,
-    booksAttentionItems, visibleAttentionItems, showAllActions, setShowAllActions, onOpenTransactions, efficiency, onReviewEfficiency,
+    visibleAttentionItems, showAllActions, setShowAllActions, onOpenTransactions, efficiency, onReviewEfficiency,
     onVerifyEfficiency, hasActiveEfficiencyPlan, hasActivity, fixedCommitmentsNeedReview, freshnessLabel, movementRows,
-    forecastIsDated, history: measuredHistory, today, coverageRows, completeness, dataNeedsUpdate, measurementExposure, weeklyClose, onOpenWeeklyClose,
+    forecastIsDated, history: measuredHistory, today, coverageRows, completeness, dataNeedsUpdate, measurementExposure, monthlyClose, onOpenMonthlyClose,
     onMarkSettled, onUndoLastSettlement, canUndoLastSettlement,
   };
 }
 
 export type HomeViewModel = ReturnType<typeof useHomeViewModel>;
+
+const CLOSE_BLOCKERS = new Set<HomeActionFamily>(["income_currency_review", "missing_exchange_rate", "income_confirmation"]);
+
+/** Income answers that change what the selected month saved, so they come before reading it. */
+export function closeBlockers(model: Pick<HomeViewModel, "attentionItems">): HomeAction[] {
+  return model.attentionItems.filter((item) => CLOSE_BLOCKERS.has(item.family));
+}
 
 function HomeActionControl({
   target,
@@ -1110,16 +1089,16 @@ function HomeActionControl({
 
 function HomeAttentionSection({ model }: { model: HomeViewModel }) {
   const {
-    hasActivity, booksAttentionItems, forecastReady, onTrack, visibleAttentionItems,
+    hasActivity, attentionItems, forecastReady, onTrack, visibleAttentionItems,
     setShowAllActions, showAllActions, forecastIsDated,
   } = model;
   return (
     <>
-      {(hasActivity || booksAttentionItems.length > 0) && <section className="friendly-section attention-section">
+      {(hasActivity || attentionItems.length > 0) && <section className="friendly-section attention-section">
         <div className="friendly-heading">
           <div>
             <span className="soft-label">Needs attention</span>
-            <h3>{booksAttentionItems.length ? "Also waiting" : "Nothing else is waiting"}</h3>
+            <h3>{attentionItems.length ? "Also waiting" : "Nothing is waiting"}</h3>
           </div>
           <p>
             {!forecastReady
@@ -1132,7 +1111,7 @@ function HomeAttentionSection({ model }: { model: HomeViewModel }) {
           </p>
         </div>
         <div className="attention-grid">
-          {booksAttentionItems.length ? (
+          {attentionItems.length ? (
             visibleAttentionItems.map((item, index) => {
               const rank = index < 3 ? "secondary" : "backlog";
               return (
@@ -1160,20 +1139,20 @@ function HomeAttentionSection({ model }: { model: HomeViewModel }) {
           ) : (
             <div className="attention-card calm">
               <div>
-                <strong>Nothing else is waiting.</strong>
-                <p>The next action is on Balance; no additional review, double count, settlement, or ending commitment needs attention here.</p>
+                <strong>Nothing is waiting.</strong>
+                <p>No review, double count, settlement, or ending commitment needs attention here.</p>
               </div>
               <span className="attention-pill">Clear</span>
             </div>
           )}
         </div>
-        {booksAttentionItems.length > 3 && (
+        {attentionItems.length > 3 && (
           <button
             aria-expanded={showAllActions}
             className="link-button action-queue-toggle"
             onClick={() => setShowAllActions((current) => !current)}
           >
-            {showAllActions ? "Show priority tasks" : `Show ${booksAttentionItems.length - 3} more`}
+            {showAllActions ? "Show priority tasks" : `Show ${attentionItems.length - 3} more`}
           </button>
         )}
       </section>}
@@ -1265,12 +1244,12 @@ function detailModel(model: HomeViewModel): HomeDetailModel {
   const {
     s, money, percent, financialValuesHidden, solo, onOpenTransactions, efficiency, hasActiveEfficiencyPlan,
     onReviewEfficiency, onVerifyEfficiency, hasActivity, fixedCommitmentsNeedReview, onOpenSettings,
-    freshnessLabel, checkInDays, movementRows, coverageRows,
+    freshnessLabel, movementRows, coverageRows,
   } = model;
   return {
     summary: s, money, percent, financialValuesHidden, solo, onOpenTransactions, efficiency, hasActiveEfficiencyPlan,
     onReviewEfficiency, onVerifyEfficiency, hasActivity, fixedCommitmentsNeedReview, onOpenSettings,
-    freshnessLabel, checkInDays, movementRows, coverageRows,
+    freshnessLabel, movementRows, coverageRows,
   };
 }
 

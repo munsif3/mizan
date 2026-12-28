@@ -6,6 +6,8 @@ export interface AccountCoverageCandidate {
   accountId: string;
   label: string;
   suggestedThroughDate: string;
+  /** Why the statement's own period still needs a look. Absent when no period was read. */
+  note?: string;
 }
 
 export interface AccountCoverageConfirmation {
@@ -32,13 +34,16 @@ export function AccountCoverageConfirm({
     return throughDate ? [{ accountId: candidate.accountId, throughDate }] : [];
   });
 
+  const withoutPeriod = candidates.some((candidate) => !candidate.note);
+
   return (
     <div className="coverage-confirm">
       <div>
-        <strong>Confirm account coverage</strong>
+        <strong>{withoutPeriod ? "Confirm account coverage" : "One date to check"}</strong>
         <p className="muted">
-          Dates are prefilled from the latest parsed transaction, not guessed as the statement end.
-          Adjust each date to what you actually reviewed, or clear it to leave that account unconfirmed.
+          {withoutPeriod
+            ? "Dates are prefilled from the latest parsed transaction, not guessed as the statement end. Adjust each date to what you actually reviewed, or clear it to leave that account unconfirmed."
+            : "Mizan read the statement period but did not apply it on its own."}
         </p>
       </div>
       <div className="coverage-confirm-list">
@@ -54,6 +59,7 @@ export function AccountCoverageConfirm({
                 setDates((current) => ({ ...current, [candidate.accountId]: event.target.value }));
               }}
             />
+            {candidate.note && <small className="muted">{candidate.note}</small>}
           </label>
         ))}
       </div>

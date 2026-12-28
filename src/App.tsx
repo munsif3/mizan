@@ -1,9 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   applyAccountBeneficiaryDefaults,
   applyAccounts,
 } from "./domain/accounts";
-import { importedAccountCoverageCandidates, inferStatementDay } from "./domain/accountCoverage";
+import { confirmAccountCoverage, importedAccountCoverageCandidates } from "./domain/accountCoverage";
 import {
   transitionAccounts,
   transitionAssetHoldings,
@@ -28,7 +28,7 @@ import {
   transitionUnlinkCommitment,
 } from "./domain/appDataTransitions";
 import { applyCommitments } from "./domain/commitments";
-import { isoDateOf, latestMonth, monthLabel, monthOf } from "./domain/dates";
+import { addMonths, isoDateOf, latestMonth, monthLabel, monthOf } from "./domain/dates";
 import {
   sharedContributionError,
   type SharedContributionCandidate,
@@ -39,12 +39,27 @@ import {
   createEfficiencyPlan,
   type EfficiencyPlanInput,
 } from "./domain/efficiency";
-import { normalizeFxTransaction } from "./domain/fx";
+import { convertAtRate, normalizeFxTransaction } from "./domain/fx";
 import { removeReceipt, unlinkTransaction, type PortionResolution } from "./domain/income";
 import type { IncomeCandidate } from "./domain/incomeMatch";
 import { validLifecycleDate } from "./domain/memberLifecycle";
+import {
+  transitionCashBack, transitionCashCounted, transitionCashIn, transitionCashWasSpent,
+  type CashIn, type CashPocket, type CashSpending,
+} from "./domain/cashPockets";
+import { changeBetween, undoLedgerChange, type LedgerChange } from "./domain/ledgerChange";
 import { directionForKind } from "./domain/movements";
+import { withoutTextTwins, type TextFill } from "./domain/phoneTexts";
 import { applyRules } from "./domain/rules";
+import {
+  applyConfirmedPeriods,
+  holdUnconvertedRows,
+  resolveStatementEvidence,
+  undoConfirmedPeriods,
+  type CoverageUndoEntry,
+  type HeldStatementRows,
+  type StatementEvidence,
+} from "./domain/statementEvidence";
 import { needsClassificationReview } from "./domain/summary";
 import type { Transfer } from "./domain/summary";
 import {
@@ -71,14 +86,17 @@ import {
   type Settlement,
   type Transaction,
 } from "./domain/types";
-import { parsersFor } from "./import/registry";
 import { backupRequiresPassword, parseBackup, parseEncryptedBackup, serializeBackup } from "./storage/backup";
-import { assertBackupFile, assertStatementFiles } from "./security/resourceLimits";
+import { assertBackupFile } from "./security/resourceLimits";
 import { hasLegacyLocalData } from "./storage/legacyBrowserData";
+import { saveTextFile } from "./platform/saveFile";
+import { openWithAny, readStatements, type StatementFailure } from "./app/readStatements";
 import { useAppDerivedState } from "./app/useAppDerivedState";
+import { useCash } from "./app/useCash";
+import { usePhone } from "./app/usePhone";
 import { EMPTY_LEDGER_FILTERS, useHouseholdSession } from "./app/useHouseholdSession";
 import { AppPresentation, type AppPresentationModel, type ModalState } from "./app/AppPresentation";
-import type { ImportResult } from "./ui/ImportModal";
+import type { ImportRequest, ImportResult } from "./ui/ImportModal";
 import type { AccountCoverageConfirmation } from "./ui/AccountCoverageConfirm";
 import type { ManualEntry } from "./ui/ManualModal";
 
@@ -108,8 +126,27 @@ interface UndoChange {
   householdId: string;
 }
 
+/** Automatic coverage confirmations that can still be taken back this session. */
+interface CoverageUndo {
+  householdId: string;
+  notice: string;
+  entries: CoverageUndoEntry[];
+}
+
+interface IngestOptions {
+  notes?: string[];
+  scopedAccountId?: string;
+  overlappingRows?: number;
+  evidence?: StatementEvidence[];
+  failedFiles?: StatementFailure[];
+  /** The receipt this import continues, when files are retried in the same sitting. */
+  earlier?: ImportResult;
+}
+
 export default function App() {
   const [undoChange, setUndoChange] = useState<UndoChange | null>(null);
+  const [coverageUndo, setCoverageUndo] = useState<CoverageUndo | null>(null);
+  const [ledgerUndo, setLedgerUndo] = useState<{ notice: string; householdId: string; change: LedgerChange } | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [pendingBackup, setPendingBackup] = useState<AppData | null>(null);
   const [backupPasswordRequest, setBackupPasswordRequest] = useState<
@@ -132,6 +169,8 @@ export default function App() {
   const clearUndo = useCallback(() => setUndoChange(null), []);
   const resetTransientState = useCallback(() => {
     setModal(null);
+    setCoverageUndo(null);
+    setLedgerUndo(null);
     setPendingBackup(null);
     setBackupPasswordRequest(null);
     setSplitTxn(null);
@@ -155,7 +194,6 @@ export default function App() {
     setMonth,
     privacy,
     setLedgerFilters,
-    setLastCheckInByHousehold,
     setNotice,
     householdMeta,
     bootstrapPhase,
@@ -176,8 +214,36 @@ export default function App() {
     money,
   } = derived;
 
+  const phone = usePhone(data, derived.today);
+  const cash = useCash(data, phone?.reading, derived.today);
+
   function rememberUndo(label: string) {
+    setLedgerUndo(null);
     setUndoChange({ label, before: data, householdId: householdMeta?.id ?? "" });
+  }
+
+  /** The message that announces a change offers the way back for as long as it is showing. */
+  function announceChange(message: string, change: LedgerChange) {
+    setUndoChange(null);
+    setLedgerUndo({ notice: message, householdId: householdMeta?.id ?? "", change });
+    setNotice(message);
+  }
+
+  // The message stays in view while it can be undone, so it must not stay for good.
+  useEffect(() => {
+    if (!ledgerUndo) return;
+    const timer = window.setTimeout(() => {
+      setNotice((current) => (current === ledgerUndo.notice ? "" : current));
+      setLedgerUndo(null);
+    }, 30_000);
+    return () => window.clearTimeout(timer);
+  }, [ledgerUndo, setNotice]);
+
+  function undoAnnouncedChange() {
+    if (!ledgerUndo || ledgerUndo.householdId !== (householdMeta?.id ?? "")) return;
+    setData((previous) => undoLedgerChange(previous, ledgerUndo.change));
+    setLedgerUndo(null);
+    setNotice("Undone.");
   }
 
   function undoLastLedgerChange() {
@@ -296,13 +362,10 @@ export default function App() {
   }
 
   /** Shared tail for every import route: apply accounts + rules, dedupe, store, notify. */
-  function ingestTransactions(
-    parsed: Transaction[],
-    failures: string[],
-    extraNotes: string[] = [],
-    scopedAccountId?: string,
-    overlappingRows = 0,
-  ): ImportResult {
+  function ingestTransactions(parsed: Transaction[], options: IngestOptions = {}): ImportResult {
+    const { notes = [], scopedAccountId, overlappingRows = 0, evidence = [], failedFiles = [], earlier } = options;
+    // An import skips rows it already knows, so taking an earlier answer back afterwards could lose one.
+    setLedgerUndo(null);
     const scopedAccount = scopedAccountId ? data.accounts.find((account) => account.id === scopedAccountId) : undefined;
     const scoped = scopedAccount
       ? parsed.map((txn) => ({
@@ -313,7 +376,11 @@ export default function App() {
         }))
       : parsed;
     const normalized = scoped.map((txn) => normalizeFxTransaction(txn, data.settings.currency));
-    const linked = applyAccounts(normalized, data.accounts);
+    const { ready, held: newlyHeld, duplicates: heldDuplicates } = holdUnconvertedRows(
+      normalized, evidence, data.transactions, data.settings.currency,
+    );
+    const resolvedRows = applyAccounts(ready, data.accounts);
+    const linked = withoutTextTwins(data.transactions, resolvedRows);
     const defaulted = applyAccountBeneficiaryDefaults(linked, data.accounts, data.settings.members);
     const ruled = applyCommitments(
       applyRules(defaulted, data.merchantRules, data.accounts, data.settings.members),
@@ -321,48 +388,193 @@ export default function App() {
       data.assetHoldings,
     );
     const fresh = filterNew(data.transactions, ruled);
-    const duplicates = ruled.length - fresh.length + overlappingRows;
+    const duplicates = resolvedRows.length - fresh.length + overlappingRows + heldDuplicates;
     const needsReview = fresh.filter(needsClassificationReview).length;
     const importedMonths = importedMonthContext(fresh);
     const today = isoDateOf(new Date());
-    const coverageCandidates = importedAccountCoverageCandidates(ruled, data.accounts, today);
-    if (fresh.length) {
+
+    // Evidence stays with the sitting: a file that opens on the second try can
+    // close the gap that made an earlier one wait for review.
+    const sittingEvidence = [...(earlier?.evidence ?? []), ...evidence];
+    const held = newlyHeld.reduce<HeldStatementRows[]>((groups, group) => {
+      const known = groups.find((item) => item.account === group.account);
+      if (!known) return [...groups, group];
+      const merged = { ...known, transactions: [...known.transactions, ...filterNew(known.transactions, group.transactions)] };
+      return groups.map((item) => (item === known ? merged : item));
+    }, earlier?.held ?? []);
+    const waiting = new Set(held.map((group) => group.account));
+    const confirmedByUid = auth.status === "signed-in" ? auth.user.uid : "";
+    const resolved = confirmedByUid
+      ? resolveStatementEvidence(sittingEvidence.filter((section) => !waiting.has(section.account)), data.accounts, today)
+      : { confirmed: [], review: [], alreadyCovered: [] };
+    const audit = { confirmedAt: new Date().toISOString(), confirmedByUid };
+    const coverage = applyConfirmedPeriods(data.accounts, resolved.confirmed, audit);
+
+    const answered = new Set([
+      ...resolved.confirmed.map((period) => period.accountId),
+      ...resolved.review.map((period) => period.accountId),
+      ...resolved.alreadyCovered,
+      ...(earlier?.confirmedCoverage ?? []).map((period) => period.accountId),
+      ...applyAccounts(held.flatMap((group) => group.transactions), data.accounts).map((txn) => txn.accountId ?? ""),
+    ]);
+    const candidates = new Map([
+      ...(earlier?.coverageCandidates ?? []),
+      ...importedAccountCoverageCandidates(ruled, data.accounts, today),
+    ].filter((candidate) => !answered.has(candidate.accountId)).map((candidate) => [candidate.accountId, candidate]));
+    const confirmedCoverage = [
+      ...(earlier?.confirmedCoverage ?? []).filter((period) =>
+        !resolved.confirmed.some((next) => next.accountId === period.accountId)),
+      ...resolved.confirmed.map((period) => ({
+        ...period,
+        start: earlier?.confirmedCoverage?.find((previous) => previous.accountId === period.accountId)?.start ?? period.start,
+      })),
+    ].sort((left, right) => left.label.localeCompare(right.label));
+
+    if (fresh.length || coverage.undo.length) {
       setData((previous) => ({
         ...previous,
-        transactions: [...previous.transactions, ...filterNew(previous.transactions, ruled)].sort((a, b) =>
-          a.date.localeCompare(b.date),
-        ),
+        accounts: applyConfirmedPeriods(previous.accounts, resolved.confirmed, audit).accounts,
+        transactions: fresh.length
+          ? [...previous.transactions, ...filterNew(previous.transactions, ruled)].sort((a, b) => a.date.localeCompare(b.date))
+          : previous.transactions,
       }));
-      setMonth(importedMonths.latest);
+    }
+    if (fresh.length) {
+      // A statement period straddles two months, and a stray posting can touch a
+      // third. Land on the month the household is closing when the files feed it.
+      const closing = addMonths(today.slice(0, 7), -1);
+      setMonth(sittingEvidence.length && fresh.some((txn) => monthOf(txn.date) === closing) ? closing : importedMonths.latest);
     }
 
     // A card statement period straddles a calendar boundary, so an import
     // routinely lands rows in two months while the ledger below shows one.
     // Say so, or the month we land on looks like it lost the other rows.
-    const parts = [
+    const failures = failedFiles.map((failure) => `${failure.name}: ${failure.message}`);
+    const notice = [
       `Imported ${fresh.length} transaction${fresh.length === 1 ? "" : "s"}; skipped ${duplicates} duplicate${duplicates === 1 ? "" : "s"}.`,
       importedMonths.spreadNotice,
+      coverage.undo.length ? `${coverage.undo.map((entry) => entry.label).join(", ")} marked up to date from the statement period.` : "",
       needsReview ? `${needsReview} need a purpose or who they were for — open Sort to review them.` : "",
-      ...extraNotes,
+      ...notes,
       ...failures,
-    ].filter(Boolean);
-    setNotice(parts.join(" "));
-    if (needsReview) {
+    ].filter(Boolean).join(" ");
+    setNotice(notice);
+    if (coverage.undo.length) {
+      const householdId = householdMeta?.id ?? "";
+      const sitting = earlier && coverageUndo?.householdId === householdId ? coverageUndo.entries : [];
+      setCoverageUndo({
+        householdId,
+        notice,
+        entries: [
+          ...sitting.filter((entry) => !coverage.undo.some((next) => next.accountId === entry.accountId)),
+          // Two statements for one account in one sitting undo together.
+          ...coverage.undo.map((entry) => ({
+            ...entry,
+            before: sitting.find((previous) => previous.accountId === entry.accountId)?.before ?? entry.before,
+          })),
+        ],
+      });
+    } else if (!earlier) {
+      setCoverageUndo(null);
+    }
+    if (needsReview && session.view !== "balance") {
       setLedgerFilters(EMPTY_LEDGER_FILTERS);
       setView("sort");
     }
-    return { imported: fresh.length, duplicates, needsReview, failures, coverageCandidates };
+    return {
+      imported: (earlier?.imported ?? 0) + fresh.length,
+      duplicates: (earlier?.duplicates ?? 0) + duplicates,
+      needsReview: (earlier?.needsReview ?? 0) + needsReview,
+      failures,
+      failedFiles,
+      evidence: sittingEvidence,
+      confirmedCoverage,
+      coverageReview: resolved.review,
+      coverageCandidates: [...candidates.values()],
+      held,
+      unlinkedAccounts: [...new Set([
+        ...(earlier?.unlinkedAccounts ?? []),
+        ...(evidence.length ? ruled.filter((txn) => !txn.accountId).map((txn) => txn.account) : []),
+      ])].sort(),
+    };
+  }
+
+  /**
+   * Close an account's month from its bank texts, for a bank whose statements
+   * Mizan cannot read. One tap adds the rows and marks the month covered.
+   */
+  function addTexts(fill: TextFill) {
+    if (auth.status !== "signed-in") {
+      setNotice("Sign in before adding bank texts.");
+      return;
+    }
+    const audit = { confirmedAt: new Date().toISOString(), confirmedByUid: auth.user.uid, source: "manual" as const };
+    const { imported } = ingestTransactions(fill.rows, { scopedAccountId: fill.account.id });
+    setData((previous) => ({
+      ...previous,
+      accounts: previous.accounts.map((account) =>
+        account.id === fill.account.id ? confirmAccountCoverage(account, fill.throughDate, audit) : account),
+    }));
+    announceChange([
+      `Added ${imported} row${imported === 1 ? "" : "s"} to ${fill.account.label} from its bank texts.`,
+      fill.unpriced.length ? `${fill.unpriced.length} foreign amount${fill.unpriced.length === 1 ? " was" : "s were"} left out because no text gives the ${data.settings.currency} figure; add ${fill.unpriced.length === 1 ? "it" : "them"} by hand.` : "",
+      fill.checked ? "" : "This bank's texts show no balance, so a missing one cannot be ruled out.",
+    ].filter(Boolean).join(" "), {
+      transactions: fill.rows.filter((row) => !data.transactions.some((known) => known.id === row.id)).map((row) => ({ id: row.id, before: null })),
+      assetHoldings: [],
+      accounts: data.accounts.filter((account) => account.id === fill.account.id).map((account) => ({ id: account.id, before: account })),
+    });
+  }
+
+  function changeCash(message: string, apply: (previous: AppData) => AppData) {
+    announceChange(message, changeBetween(data, apply(data)));
+    setData(apply);
+  }
+
+  function cashIn(input: Omit<CashIn, "id">) {
+    const id = uid("txn");
+    changeCash(
+      input.currency === data.settings.currency
+        ? "Kept as cash, not counted as spending. Count what's left when you want to."
+        : `${derived.exactMoney(input.received, input.currency)} saved. Count what's left when you're back; only what's gone counts as spending.`,
+      (previous) => transitionCashIn(previous, { ...input, id }),
+    );
+  }
+
+  function cashCounted(pocket: CashPocket, input: CashSpending & { date: string; left: number }) {
+    const id = uid("txn");
+    changeCash(
+      `${derived.exactMoney(pocket.left - input.left, pocket.currency)} recorded as spent.`,
+      (previous) => transitionCashCounted(previous, pocket, { ...input, id }),
+    );
+  }
+
+  function cashBack(pocket: CashPocket, input: CashSpending & { date: string; amount: number; received: number; keptAsCash: boolean }) {
+    const ids: [string, string, string] = [uid("txn"), uid("txn"), uid("txn")];
+    changeCash(
+      `${derived.exactMoney(input.amount, pocket.currency)} changed back.`,
+      (previous) => transitionCashBack(previous, pocket, { ...input, ids }),
+    );
+  }
+
+  function cashWasSpent(row: Transaction) {
+    changeCash(`${money(row.amount)} counted as spent.`, (previous) => transitionCashWasSpent(previous, row));
+  }
+
+  function linkPhoneAccount(accountId: string, pattern: string) {
+    updateAccounts(data.accounts.map((account) =>
+      account.id === accountId && !account.match.includes(pattern) ? { ...account, match: [...account.match, pattern] } : account));
   }
 
   function confirmImportedAccountCoverage(
     confirmations: AccountCoverageConfirmation[],
     source: "statement" | "manual" = "statement",
   ) {
-    if (session.auth.status !== "signed-in") {
+    if (auth.status !== "signed-in") {
       setNotice("Sign in before confirming account coverage.");
       return;
     }
-    const confirmedByUid = session.auth.user.uid;
+    const confirmedByUid = auth.user.uid;
     const today = isoDateOf(new Date());
     const dates = new Map(confirmations
       .filter((item) => validLifecycleDate(item.throughDate) && item.throughDate <= today)
@@ -376,31 +588,33 @@ export default function App() {
       ...previous,
       accounts: previous.accounts.map((account) => {
         const throughDate = dates.get(account.id);
-        if (!throughDate) return account;
-        const confirmedDates = [...new Set([
-          ...(account.coverage?.confirmedDates ?? []),
-          ...(account.coverage?.throughDate ? [account.coverage.throughDate] : []),
-          ...(source === "statement" ? [throughDate] : []),
-        ])];
-        const inferred = source === "statement" ? inferStatementDay(confirmedDates) : undefined;
-        return {
-          ...account,
-          ...(account.statementDaySource === "manual"
-            ? {}
-            : inferred
-              ? { statementDay: inferred, statementDaySource: "inferred" as const }
-              : {}),
-          coverage: {
-            throughDate,
-            confirmedAt,
-            confirmedByUid,
-            source,
-            ...(confirmedDates.length ? { confirmedDates } : {}),
-          },
-        };
+        return throughDate ? confirmAccountCoverage(account, throughDate, { confirmedAt, confirmedByUid, source }) : account;
       }),
     }));
     setNotice(`Coverage confirmed for ${dates.size} account${dates.size === 1 ? "" : "s"}.`);
+  }
+
+  /** Take back automatic coverage only. Imported rows and every other edit stay. */
+  function undoImportedCoverage(): string {
+    if (!coverageUndo || coverageUndo.householdId !== (householdMeta?.id ?? "")) {
+      return "There is no automatic update left to undo.";
+    }
+    const { entries } = coverageUndo;
+    const outcome = undoConfirmedPeriods(data.accounts, entries);
+    if (outcome.restored.length) {
+      setData((previous) => ({ ...previous, accounts: undoConfirmedPeriods(previous.accounts, entries).accounts }));
+    }
+    const message = [
+      outcome.restored.length
+        ? `${outcome.restored.join(", ")} went back to the earlier up-to-date day. Imported transactions stay.`
+        : "",
+      outcome.superseded.length
+        ? `${outcome.superseded.join(", ")} changed again after this import, so that newer answer was kept.`
+        : "",
+    ].filter(Boolean).join(" ");
+    setCoverageUndo(null);
+    setNotice(message);
+    return message;
   }
 
   /**
@@ -409,10 +623,10 @@ export default function App() {
    * one the CSV route uses, so an unsupported bank stops being a dead end without
    * anything being guessed silently (ADR #12). PDF.js stays lazily imported.
    */
-  async function mapStatementTable(file: File, password: string, scopedAccountId?: string) {
+  async function mapStatementTable(file: File, passwords: string[], scopedAccountId?: string) {
     try {
       const { extractStatementTable } = await import("./import/pdfTable");
-      const table = await extractStatementTable(file, password);
+      const table = await openWithAny(passwords, (password) => extractStatementTable(file, password));
       if (!table.rows.length) {
         setNotice(`Mizan could not read a table out of ${file.name}.`);
         return;
@@ -426,36 +640,29 @@ export default function App() {
     }
   }
 
-  async function importStatements(
-    files: File[],
-    passwords: Record<string, string>,
-    onProgress: (step: string) => void,
-    scopedAccountId?: string,
-  ): Promise<ImportResult> {
-    const parsed: Transaction[] = [];
-    const failures: string[] = [];
-    let overlappingRows = 0;
+  async function importStatements(request: ImportRequest): Promise<ImportResult> {
+    const { files, passwords, onProgress, scopedAccountId, earlier } = request;
+    const scopedAccount = scopedAccountId ? data.accounts.find((account) => account.id === scopedAccountId) : undefined;
     try {
-      assertStatementFiles(files);
+      const batch = await readStatements(files, passwords, onProgress, scopedAccount);
+      return ingestTransactions(batch.transactions, {
+        overlappingRows: batch.overlappingRows,
+        evidence: batch.evidence,
+        failedFiles: batch.failures,
+        earlier,
+      });
     } catch (error) {
-      return ingestTransactions([], [(error as Error).message], [], scopedAccountId);
+      const message = (error as Error).message;
+      return { ...ingestTransactions([], { earlier, notes: [message] }), failures: [message] };
     }
-    for (const file of files) {
-      try {
-        const [parser] = parsersFor(file);
-        if (!parser) throw new Error(`Unrecognized statement format: ${file.name}`);
-        onProgress(`Parsing ${file.name}`);
-        const rows = await parser.parse(file, passwords[parser.id] ?? "");
-        // Merge files by occurrence count before the shared import tail. Two
-        // overlapping statements observe the same purchases, not extra ones.
-        const additions = filterNew(parsed, rows);
-        overlappingRows += rows.length - additions.length;
-        parsed.push(...additions);
-      } catch (error) {
-        failures.push(`${file.name}: ${(error as Error).message}`);
-      }
-    }
-    return ingestTransactions(parsed, failures, [], scopedAccountId, overlappingRows);
+  }
+
+  /** Bring in foreign rows at the rate the household just confirmed for them. */
+  function importHeldRows(group: HeldStatementRows, rate: number, earlier: ImportResult): ImportResult {
+    return ingestTransactions(
+      group.transactions.map((txn) => convertAtRate(txn, group.currency, rate, data.settings.currency)),
+      { earlier: { ...earlier, held: (earlier.held ?? []).filter((item) => item !== group) } },
+    );
   }
 
   function updateMembers(members: Member[]) {
@@ -586,15 +793,13 @@ export default function App() {
     if (!backupPasswordRequest) return;
     if (backupPasswordRequest.mode === "export") {
       const encrypted = await serializeBackup(data, password);
-      const blob = new Blob([encrypted], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `mizan-backup-${isoDateOf(new Date())}.mizan`;
-      link.click();
-      URL.revokeObjectURL(url);
+      const saved = await saveTextFile(`mizan-backup-${isoDateOf(new Date())}.mizan`, encrypted, "application/json");
       setBackupPasswordRequest(null);
-      setNotice("Encrypted backup downloaded. Keep its password separately; Mizan cannot recover it.");
+      if (!saved) {
+        setNotice("No backup was saved.");
+        return;
+      }
+      setNotice("Encrypted backup saved. Keep its password separately; Mizan cannot recover it.");
       return;
     }
     const nextData = await parseEncryptedBackup(backupPasswordRequest.encryptedText, password);
@@ -652,13 +857,6 @@ export default function App() {
     }
     finishLegacyMigration();
     setNotice("Legacy browser financial data cleared.");
-  }
-
-  function completeWeeklyCheckIn() {
-    if (!householdMeta) return;
-    const checkedAt = new Date().toISOString();
-    setLastCheckInByHousehold((previous) => ({ ...previous, [householdMeta.id]: checkedAt }));
-    setNotice("Weekly money check-in recorded. Come back after your next statement update, or within seven days.");
   }
 
   async function markSettled(transfer: Transfer) {
@@ -744,6 +942,8 @@ export default function App() {
   const presentationModel: AppPresentationModel = {
     session,
     derived,
+    phone,
+    cash,
     ui: {
       modal,
       setModal,
@@ -768,19 +968,21 @@ export default function App() {
       statementAccountId,
       setStatementAccountId,
       undoChange,
+      ledgerUndoNotice: ledgerUndo?.householdId === (householdMeta?.id ?? "") ? ledgerUndo.notice : "",
+      coverageUndoNotice: coverageUndo?.householdId === (householdMeta?.id ?? "") ? coverageUndo.notice : "",
     },
     actions: {
       household: {
         updateMembers,
         updateCounterparties,
         updateCustomCategories,
-        completeWeeklyCheckIn,
         addOneOffIncome,
         markSettled,
         undoLastSettlement,
       },
       budget: {
         updateAccounts,
+        linkPhoneAccount,
         updateFixedCosts,
         updateAssetHoldings,
         deleteRules,
@@ -792,7 +994,14 @@ export default function App() {
         importStatements,
         mapStatementTable,
         ingestTransactions,
+        importHeldRows,
+        addTexts,
+        cashIn,
+        cashCounted,
+        cashBack,
+        cashWasSpent,
         confirmImportedAccountCoverage,
+        undoImportedCoverage,
         setTransactionCategory,
         setTransactionBeneficiary,
         setTransactionKind,
@@ -803,6 +1012,7 @@ export default function App() {
         categorizeMerchants,
         rememberTransactionMerchant,
         undoLastLedgerChange,
+        undoAnnouncedChange,
         resetTransactionClassification,
         unlinkCommitment,
         confirmTransfer,

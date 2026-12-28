@@ -1,6 +1,7 @@
 import CryptoJS from "crypto-js";
 import { describe, expect, it } from "vitest";
 import { decryptNTBStatement, extractEncryptedParts, ntbHtmlParser } from "./ntbHtml";
+import { StatementPasswordError } from "./types";
 
 /** jsdom's File/Blob shim doesn't implement `.text()`; the parser needs it. */
 function fileWithText(content: string, name: string): File {
@@ -68,13 +69,14 @@ describe("encrypted statement pipeline", () => {
   it("reports a wrong password as a decryption failure", async () => {
     const html = buildEncryptedHtml(`<html>${CARD_SCRIPT}</html>`);
     await expect(decryptNTBStatement(html, "01011990")).rejects.toThrow(/Decryption failed/);
+    await expect(decryptNTBStatement(html, "01011990")).rejects.toBeInstanceOf(StatementPasswordError);
   });
 });
 
 describe("ntbHtmlParser", () => {
   it("dispatches a decrypted card statement to the card parser", async () => {
     const file = fileWithText(`<html>${CARD_SCRIPT}</html>`, "statement.html");
-    const txns = await ntbHtmlParser.parse(file, "");
+    const { transactions: txns } = await ntbHtmlParser.parse(file, "");
     expect(txns).toHaveLength(1);
     expect(txns[0]).toMatchObject({ description: "KEELLS SUPER", direction: "debit" });
   });
@@ -86,7 +88,7 @@ describe("ntbHtmlParser", () => {
 
   it("parses both sections when a statement contains both card and savings/current markers", async () => {
     const file = fileWithText(`<html>${CARD_SCRIPT}${SAVINGS_SCRIPT}</html>`, "statement.html");
-    const txns = await ntbHtmlParser.parse(file, "");
+    const { transactions: txns } = await ntbHtmlParser.parse(file, "");
     expect(txns.map((t) => t.description).sort()).toEqual(["KEELLS SUPER", "SALARY"]);
   });
 

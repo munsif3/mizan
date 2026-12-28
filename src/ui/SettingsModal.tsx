@@ -39,6 +39,7 @@ type SettingsModalProps = {
   target?: SettingsTarget;
   onUpdateMembers: (members: Member[]) => void;
   onUpdateTarget: (targetSaveRate: number) => void;
+  onUpdateShowSettlement: (show: boolean) => void;
   onUpdateCurrency: (currency: string, locale: string) => void;
   onUpdateFxRates: (fxRates: Record<string, number>) => void;
   onUpdateFixedCosts: (fixedCosts: FixedCost[]) => void;
@@ -77,6 +78,7 @@ function useSettingsModel({
   target = DEFAULT_SETTINGS_TARGET,
   onUpdateMembers,
   onUpdateTarget,
+  onUpdateShowSettlement,
   onUpdateCurrency,
   onUpdateFxRates,
   onUpdateFixedCosts,
@@ -171,7 +173,7 @@ function useSettingsModel({
   };
   return {
     data, target, visibleTabs, assetFeatureActive: assetsAvailable,
-    onUpdateMembers, onUpdateTarget, onUpdateCurrency, onUpdateFxRates,
+    onUpdateMembers, onUpdateTarget, onUpdateShowSettlement, onUpdateCurrency, onUpdateFxRates,
     onUpdateFixedCosts, onUpdateAssetHoldings, onUpdateAccounts, onUpsertRule, onDeleteRules, onUpdateCounterparties,
     onUpdateCustomCategories, sync, onSignIn, onSignOut, onCreateHousehold,
     onJoinHousehold, onSwitchHousehold, onRotateInvite, onLinkAccessMember, onPromoteOwner,
@@ -497,6 +499,7 @@ function SettingsBody({ model }: { model: SettingsModel }) {
         target={model.target}
         onUpdateMembers={model.onUpdateMembers}
         onUpdateAccounts={model.onUpdateAccounts}
+        onUpdateShowSettlement={model.onUpdateShowSettlement}
         requestConfirmation={model.requestDelete}
       />
 

@@ -653,8 +653,12 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   const spendPerDay = dayNumber ? totalSpend / dayNumber : 0;
   const remainingDaily = daysLeft ? Math.max(0, targetSpend - totalSpend) / daysLeft : Math.max(0, targetSpend - totalSpend);
   // Project by extrapolating only variable (card) spend; fixed costs hit once
-  // per month and must not be multiplied by the days remaining.
-  const projectedSpend = isCurrentMonth && dayNumber ? fixedSpend + (cardSpend / dayNumber) * totalDays : totalSpend;
+  // per month and must not be multiplied by the days remaining. Nor may answered
+  // cash: one count covers a whole trip, so it says nothing about the daily pace.
+  const answeredCash = spendTotal(monthTransactions.filter((txn) => txn.pocketAmount !== undefined));
+  const projectedSpend = isCurrentMonth && dayNumber
+    ? fixedSpend + answeredCash + ((cardSpend - answeredCash) / dayNumber) * totalDays
+    : totalSpend;
   const projectedSaved = incomeTotal - projectedSpend;
   const projectedSaveRate = incomeTotal ? (projectedSaved / incomeTotal) * 100 : 0;
 
@@ -728,7 +732,7 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   // a demoralizing three-digit number for work that cannot change the verdict.
   const askable = askableMerchants(data.transactions, totalSpend);
   const reviewQueueCount = askable.size;
-  // The check-in is month-specific. Old review debt stays in the full queue, but
+  // A month is read on its own. Old review debt stays in the full queue, but
   // must not make the selected month's forecast look untrusted — and neither may
   // the tail, which is counted in every total already.
   const unresolvedCount = monthSpendAll.filter(
@@ -827,7 +831,7 @@ interface ReviewAccountContext {
 }
 
 /**
- * The key `reviewQueue` groups by. Shared with the badge and the check-in gate so
+ * The key `reviewQueue` groups by. Shared with the badge and the month gate so
  * a merchant cannot be asked about in one place and counted in another.
  */
 function reviewMerchantKey(txn: Transaction): string {
@@ -986,7 +990,7 @@ export function reviewTiers(
   };
 }
 
-/** Merchant keys in the ask tiers: what the badge counts and the check-in gates on. */
+/** Merchant keys in the ask tiers: what the badge counts and the month gates on. */
 function askableMerchants(transactions: Transaction[], anchorTotal: number): Set<string> {
   const tiers = reviewTiers(reviewQueue(transactions), { anchorTotal });
   return new Set([...tiers.mustAsk, ...tiers.worthAsking].map((item) => item.merchant));

@@ -1,3 +1,4 @@
+import { cashPocketValue } from "./cashPockets";
 import { monthOf } from "./dates";
 import { ledgerIndexFor, type LedgerIndex } from "./ledgerIndex";
 import { netAmount } from "./transactionMath";
@@ -21,7 +22,8 @@ export function assetTypeLabel(type: AssetType): string {
 
 /** Household-currency cost-basis contribution represented by a transaction. */
 export function holdingContributionAmount(transaction: Transaction): number {
-  if (!transaction.holdingId) return 0;
+  // Changing money into cash is not investing it.
+  if (!transaction.holdingId || transaction.pocketAmount) return 0;
   if (transaction.kind === "investment_transfer") return netAmount(transaction);
   const value = netAmount(transaction);
   const ratio = transaction.amount > 0 ? value / transaction.amount : 0;
@@ -69,9 +71,16 @@ export function computeAssetSnapshot(
   ledgerIndex: LedgerIndex = ledgerIndexFor(data.transactions),
 ): AssetSnapshot {
   const monthEnd = `${month}-31`;
+  const pocketIds = new Set(data.transactions.flatMap((txn) => (txn.pocketAmount && txn.holdingId ? [txn.holdingId] : [])));
+  const pockets = new Map(data.assetHoldings.map((holding) => [holding.id, pocketIds.has(holding.id) ? cashPocketValue(data, holding, month) : null]));
   const rows = data.assetHoldings
-    .filter((holding) => holding.status !== "closed" || holding.valuations.some((item) => item.date <= monthEnd))
+    .filter((holding) => pocketIds.has(holding.id)
+      ? pockets.get(holding.id)
+      : holding.status !== "closed" || holding.valuations.some((item) => item.date <= monthEnd))
     .map((holding): AssetSnapshotRow => {
+      // Cash in hand is counted, not valued: what is left, at the rate that was paid.
+      const pocket = pockets.get(holding.id);
+      if (pocket) return { holding, contributed: pocket.leftValue, nativeValue: pocket.left, value: pocket.leftValue, valuationDate: pocket.lastDate };
       const valuation = [...holding.valuations]
         .filter((item) => item.date <= monthEnd)
         .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))[0];

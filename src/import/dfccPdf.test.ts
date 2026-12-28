@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { describe, expect, it } from "vitest";
+import { cardPdf } from "../../tests/fixtures/statements";
 import { dfccPdfParser, parseLines } from "./dfccPdf";
 import type { PdfLine } from "./pdfText";
 
@@ -37,6 +38,53 @@ async function generatedLegacyStatement(): Promise<File> {
   return file;
 }
 
+describe("statement period", () => {
+  const row = line(448, "09/02/2031", "05/02/2031", "SAMPLE MARKET", "580.00");
+  const banner = line(502, "512345******6789 - 000011112222 - SAMPLE HOLDER");
+
+  it("reads the ISO range beside the trilingual label and leaves the payment due date alone", () => {
+    const { sections, transactions } = parseLines([
+      line(560, "ma%ldY ld,mrsÉfoaoh", "f.ùï kshñ Èkh"),
+      line(551, "Statement Period", "Payment Due Date"),
+      line(542, "2031-01-07 - 2031-02-06", "2031-02-26"),
+      banner,
+      row,
+    ], "fallback");
+    expect(sections).toEqual([{ account: "DFCC 512345******6789", start: "2031-01-07", end: "2031-02-06" }]);
+    // The period never re-dates a row.
+    expect(transactions[0]!.date).toBe("2031-02-05");
+  });
+
+  it("offers no period when the label is missing, the range is impossible, or two ranges disagree", () => {
+    const period = (...lines: PdfLine[]) => parseLines([...lines, banner, row], "fallback").sections[0];
+    expect(period(line(540, "2031-01-07 - 2031-02-06"))).toEqual({ account: "DFCC 512345******6789" });
+    expect(period(line(540, "Statement Period", "2031-02-07 - 2031-02-31"))?.end).toBeFalsy();
+    expect(period(
+      line(551, "Statement Period", "2031-01-07 - 2031-02-06"),
+      line(540, "2030-12-07 - 2031-01-06"),
+    )).toEqual({ account: "DFCC 512345******6789" });
+    // Without the card banner the account itself is a guess, so the period is not evidence.
+    expect(parseLines([line(540, "Statement Period", "2031-01-07 - 2031-02-06"), row], "fallback").sections).toEqual([{ account: "fallback" }]);
+  });
+});
+
+describe("locked statement end to end", () => {
+  it("opens the PDF and returns its rows with the stated period", async () => {
+    const data = Uint8Array.from(cardPdf("sample-pass", {
+      card: "512345******6789",
+      period: ["2031-01-07", "2031-02-06"],
+      due: "2031-02-26",
+      rows: [{ date: "09/01/2031", description: "SAMPLE MARKET", amount: "580.00" }],
+    })).buffer;
+    const file = new File([data], "card.pdf", { type: "application/pdf" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => data.slice(0) });
+    await expect(dfccPdfParser.parse(file, "sample-pass")).resolves.toMatchObject({
+      transactions: [{ date: "2031-01-09", description: "SAMPLE MARKET", amount: 580 }],
+      sections: [{ account: "DFCC 512345******6789", start: "2031-01-07", end: "2031-02-06" }],
+    });
+  });
+});
+
 describe("parseLines", () => {
   it("extracts debits and inline-CR payments, joins a wrapped description line, and finds the account from the statement banner", () => {
     // y-spacing matches a real statement: ~14-15 units between transaction rows, ~9 for a genuine wrap.
@@ -54,7 +102,7 @@ describe("parseLines", () => {
       line(418, "489099******0001 SUB TOTAL - DEBITS", "1,332.52"),
     ];
 
-    const txns = parseLines(lines, "fallback");
+    const { transactions: txns } = parseLines(lines, "fallback");
     expect(txns).toHaveLength(4);
     expect(txns.every((t) => t.account === "DFCC 489099******0001")).toBe(true);
     expect(txns.every((t) => t.beneficiary.type === "unassigned")).toBe(true);
@@ -87,7 +135,7 @@ describe("parseLines", () => {
       line(414, "512345******6789 SUB TOTAL - DEBITS", "1,280.00"),
     ];
 
-    const txns = parseLines(lines, "fallback");
+    const { transactions: txns } = parseLines(lines, "fallback");
     expect(txns).toHaveLength(3);
     expect(txns.every((txn) => txn.account === "DFCC 512345******6789")).toBe(true);
     expect(txns[0]).toMatchObject({
@@ -108,8 +156,8 @@ describe("parseLines", () => {
   it("opens, extracts, parses, and tears down a generated PDF repeatedly", async () => {
     const file = await generatedLegacyStatement();
 
-    const first = await dfccPdfParser.parse(file, "");
-    const second = await dfccPdfParser.parse(file, "");
+    const { transactions: first } = await dfccPdfParser.parse(file, "");
+    const { transactions: second } = await dfccPdfParser.parse(file, "");
 
     expect(first).toHaveLength(2);
     expect(first).toEqual(second);
@@ -134,7 +182,7 @@ describe("parseLines", () => {
       line(472, "489099******0001 SUB TOTAL - DEBITS", "1,100.00"), // two cells: not a lone-cell continuation
       line(458, "stray text that should not attach to anything"),
     ];
-    const txns = parseLines(lines, "fallback");
+    const { transactions: txns } = parseLines(lines, "fallback");
     expect(txns).toHaveLength(1);
     expect(txns[0]!.description).toBe("THE FAB");
   });
@@ -146,7 +194,7 @@ describe("parseLines", () => {
       // consistent with a page-footer/disclaimer line separated from the table by extra whitespace.
       line(446, "Page 1 of 4"),
     ];
-    const txns = parseLines(lines, "fallback");
+    const { transactions: txns } = parseLines(lines, "fallback");
     expect(txns).toHaveLength(1);
     expect(txns[0]!.description).toBe("THE FAB");
   });

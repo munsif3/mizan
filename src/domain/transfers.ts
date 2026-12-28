@@ -92,12 +92,14 @@ export function detectTransferCandidates(
   const debits = transactions.filter(
     (txn) => txn.direction === "debit"
       && !txn.linkedTransferId
+      && !txn.pocketAmount
       && (txn.kind === "expense" || (includeConfirmed && txn.kind === "internal_transfer"))
       && Boolean(accountIdOf(txn)),
   );
   const credits = transactions.filter(
     (txn) => txn.direction === "credit"
       && !txn.linkedTransferId
+      && !txn.pocketAmount
       && (txn.kind === "account_credit" || (includeConfirmed && txn.kind === "internal_transfer"))
       && Boolean(accountIdOf(txn)),
   );

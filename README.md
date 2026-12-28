@@ -22,23 +22,27 @@ Firestore household before any financial data screen is available.
 - **Household sync.** Sign in with Google to create or join a household so multiple people can share
   the same budget data.
 - **Installable PWA.** Works offline for the app shell and installs to your home screen.
-- **A repeatable close.** Balance shows whether transaction data is current, keeps old review debt
-  separate from the selected month, checks every active account's confirmed coverage date, and records
-  a user-specific weekly close for each household.
+- **One short sitting a month.** Upload the statements, answer a few questions, read one page. Mizan reads
+  the period each supported statement prints and marks the account up to date, with one-tap undo. Balance
+  leads with the single next step, and says plainly when there is nothing to do.
 - **Explainable efficiency opportunities.** Mizan compares classified recorded spending with completed-month
   baselines, asks the household what is actually valuable, and tracks planned changes without altering ledger math.
+- **Cash you changed for a trip.** Say how much foreign cash you got and what paid for it, then count what is
+  left when you are back. Only what is gone counts as spending, at the rate you really paid.
+- **An Android app that reads bank texts.** See the month before the statements arrive, and get asked about
+  money that left an account without a text. Optional; everything else works in a browser.
 - **Assets without fake portfolio math.** Track Cash, property, FDs, shares/funds, policies, retirement
   assets, gold, and other holdings. Contributions are cost basis; only dated valuations become current value.
 
 ## Screens
 
-- **Balance** - the weekly reading of the current month: measurement confidence, projected save rate
-  versus target, one next action, the weekly close, and settlement.
+- **Balance** - one next step, then what the month saved against its target. Who owes whom can be hidden
+  in Settings; the working stays folded away until asked for.
 - **Sort** - one-at-a-time review for teaching new merchants their purpose and beneficiary.
 - **Ledger** - the full statement-backed ledger with filters and row editing.
 - **Trend** - month-by-month save rate and movement.
 
-The Books, Catch up, and Weekly Close workflows are pushed from Balance; Settings and import tools
+The Books, Catch up, and monthly close workflows are pushed from Balance; Settings and import tools
 remain modal or pushed surfaces rather than additional primary navigation.
 
 ## Prerequisites
@@ -123,6 +127,38 @@ correct it to the actual statement end; importing activity never silently claims
 Transfer suggestions compare the new rows with the full stored ledger, so a matching leg imported from
 another statement later can still be confirmed as one internal transfer. Confirmed and rejected pairs persist.
 
+### Large withdrawals and foreign cash
+
+A large cash withdrawal gets one question on Balance: changed to foreign cash, spent, or still in hand.
+Foreign cash shows as a bar of what was spent, changed back and left. You can also start from the manual
+entry form with "Changed money into another currency?".
+
+## Android app
+
+The app in `android/` is Mizan in a window of its own, plus permission to read bank text messages. It covers
+the Sri Lankan banks listed in `Model.kt`; other banks need a format added (see `ARCHITECTURE.md`).
+
+- Texts are read on the phone, and only those from the listed bank senders. Mizan takes the amount, date,
+  merchant and account ending; the message itself goes nowhere.
+- What a text says is an early view next to your recorded figures. It reaches your household only when you
+  choose to add it, and the statement that arrives later does not add it twice.
+- When a balance changes by LKR 4,000 or more and no text explains it, Mizan asks you about it. You can
+  change that amount under your bank texts. A bank whose texts leave out the
+  balance cannot be checked this way.
+
+To build it, install JDK 17 or newer and the Android SDK, copy `android/mizan.properties.example` to
+`android/mizan.properties`, and fill in the address of your published Mizan. Google sign-in also needs the app's package name and
+signing fingerprint registered in the Firebase console, and the web client ID in the same file.
+
+```bash
+cd android
+./gradlew :core:test :app:lintDebug    # reader tests and Android checks
+./gradlew :app:assembleDebug           # opens the emulator-backed copy from `npm run dev:browser`
+./gradlew :app:assembleRelease         # opens your published Mizan
+```
+
+Google Play restricts apps that read text messages, so this is meant for installing directly on your own phones.
+
 ## Household continuity and access
 
 Financial participation and app access are separate controls. Mark a budget member temporarily away,
@@ -146,6 +182,8 @@ Keep at least two owners: if the sole owner becomes unavailable, the client cann
 - Browser storage may keep non-financial convenience state such as the last active household and
   privacy toggle; the user profile stores a cloud counterpart for cross-device continuity.
 - Raw statement files and passwords are not uploaded by Mizan.
+- The Android app never uploads, stores or logs the wording of a text message. Answers about unexplained
+  movements and the alert threshold stay on that phone and are left out of Android backups.
 - Back up and restore via Settings -> Export encrypted backup / Import backup. New `.mizan` exports
   use PBKDF2-SHA-256 plus AES-256-GCM in the browser and require a 12+ character password. Import
   validates the file and previews record counts before asking to replace the active Firestore household;

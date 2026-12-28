@@ -1,8 +1,7 @@
-import { type Transaction } from "../domain/types";
 import { decryptAesCbcPbkdf2 } from "./ntbCrypto";
 import { parseCardStatement } from "./ntbAmexHtml";
 import { parseDepositStatement } from "./ntbSavingsHtml";
-import type { StatementParser } from "./types";
+import { StatementPasswordError, type ParsedStatement, type StatementParser } from "./types";
 import { assertStatementFiles } from "../security/resourceLimits";
 
 export interface EncryptedParts {
@@ -41,16 +40,16 @@ export function extractEncryptedParts(html: string): EncryptedParts {
 
 export async function decryptNTBStatement(html: string, dob: string): Promise<string> {
   const password = String(dob ?? "").replace(/\D/g, "");
-  if (password.length !== 8) throw new Error("Enter the DOB password in DDMMYYYY format.");
+  if (password.length !== 8) throw new StatementPasswordError("Enter the DOB password in DDMMYYYY format.");
 
   const { salt, iv, embedded } = extractEncryptedParts(html);
   let text: string;
   try {
     text = await decryptAesCbcPbkdf2(password, salt, iv, embedded);
   } catch {
-    throw new Error("Decryption failed. Check the DOB password and try again.");
+    throw new StatementPasswordError("Decryption failed. Check the DOB password and try again.");
   }
-  if (!text) throw new Error("Decryption failed. Check the DOB password and try again.");
+  if (!text) throw new StatementPasswordError("Decryption failed. Check the DOB password and try again.");
   return text;
 }
 
@@ -70,22 +69,24 @@ export async function decryptNTBStatement(html: string, dob: string): Promise<st
  * tolerated as long as at least one sub-parser found real transactions; if
  * none did, every sub-parser's error is surfaced together.
  */
-async function parse(file: File, dob: string): Promise<Transaction[]> {
+async function parse(file: File, dob: string): Promise<ParsedStatement> {
   assertStatementFiles([file]);
   const raw = await file.text();
   const html = /CryptoJS|encrypted|ciphertext|embedded/i.test(raw) ? await decryptNTBStatement(raw, dob) : raw;
   const fallbackAccount = file.name.replace(/\.[^.]+$/, "");
 
-  const transactions: Transaction[] = [];
+  const statement: ParsedStatement = { transactions: [], sections: [] };
   const errors: string[] = [];
-  const attempts: [RegExp, (html: string, fallbackAccount: string) => Transaction[]][] = [
+  const attempts: [RegExp, (html: string, fallbackAccount: string) => ParsedStatement][] = [
     [/cardTransactionsDataList/, parseCardStatement],
     [/savingsDataList|currentDataList/, parseDepositStatement],
   ];
   for (const [marker, parser] of attempts) {
     if (!marker.test(html)) continue;
     try {
-      transactions.push(...parser(html, fallbackAccount));
+      const parsed = parser(html, fallbackAccount);
+      statement.transactions.push(...parsed.transactions);
+      statement.sections.push(...parsed.sections);
     } catch (error) {
       errors.push((error as Error).message);
     }
@@ -94,12 +95,10 @@ async function parse(file: File, dob: string): Promise<Transaction[]> {
   if (errors.length) {
     throw new Error(errors.join(" "));
   }
-  if (!transactions.length) {
-    throw new Error(
-      errors.length ? errors.join(" ") : "This is a valid NTB statement, but not a format Mizan recognizes yet (card or savings/current).",
-    );
+  if (!statement.sections.length) {
+    throw new Error("This is a valid NTB statement, but not a format Mizan recognizes yet (card or savings/current).");
   }
-  return transactions;
+  return statement;
 }
 
 export const ntbHtmlParser: StatementParser = {

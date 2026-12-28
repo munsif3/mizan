@@ -14,7 +14,7 @@ import type {
   Transaction,
 } from "../domain/types";
 
-export const CLOUD_HOUSEHOLD_SCHEMA_VERSION = 12;
+export const CLOUD_HOUSEHOLD_SCHEMA_VERSION = 13;
 export const CLOUD_SNAPSHOT_MANIFEST_VERSION = 1;
 
 type HouseholdRole = "owner" | "member";
@@ -44,6 +44,8 @@ export interface CloudSettings {
   currency: string;
   locale: string;
   fxRates: Record<string, number>;
+  /** Absent before cloud v13. */
+  showSettlementOnBalance?: boolean;
   updatedAt: string;
   updatedBy: string;
 }
@@ -107,7 +109,5 @@ export interface UserProfile {
   categoryFilter: string;
   beneficiaryFilter?: string;
   payerFilter?: string;
-  /** User-specific completion time for each household's weekly money check-in. */
-  lastCheckInByHousehold: Record<string, string>;
   updatedAt: string;
 }

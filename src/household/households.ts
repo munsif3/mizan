@@ -90,6 +90,7 @@ function createCloudSettings(appData: AppData, updatedBy: string, now = new Date
     currency: appData.settings.currency,
     locale: appData.settings.locale,
     fxRates: appData.settings.fxRates,
+    showSettlementOnBalance: appData.settings.showSettlementOnBalance,
     updatedAt: now,
     updatedBy,
   };
@@ -139,8 +140,8 @@ export function cloudCollectionsToAppData(collections: Partial<CloudCollections>
     // v6 recurring-commitment payment types, v7 scheduled income sources,
     // v8 household-shared efficiency plans, v9 lifecycle/coverage evidence,
     // v10 asset holdings plus reconciled commitments, v11 account statement
-    // cadence, and v12 append-only settlements.
-    schemaVersion: cloudSchemaVersion >= 12 ? 19 : cloudSchemaVersion >= 11 ? 18 : cloudSchemaVersion >= 10 ? 17 : cloudSchemaVersion >= 9 ? 16 : cloudSchemaVersion >= 8 ? 15 : cloudSchemaVersion >= 7 ? 14 : cloudSchemaVersion >= 6 ? 13 : cloudSchemaVersion >= 5 ? 12 : 10,
+    // cadence, v12 append-only settlements, and v13 the Balance settle-up choice.
+    schemaVersion: cloudSchemaVersion >= 13 ? 20 : cloudSchemaVersion >= 12 ? 19 : cloudSchemaVersion >= 11 ? 18 : cloudSchemaVersion >= 10 ? 17 : cloudSchemaVersion >= 9 ? 16 : cloudSchemaVersion >= 8 ? 15 : cloudSchemaVersion >= 7 ? 14 : cloudSchemaVersion >= 6 ? 13 : cloudSchemaVersion >= 5 ? 12 : 10,
     transactions: collections.transactions ?? [],
     sharedContributions: collections.sharedContributions ?? [],
     settlements: collections.settlements ?? [],
@@ -159,6 +160,7 @@ export function cloudCollectionsToAppData(collections: Partial<CloudCollections>
       csvPresets,
       counterparties: collections.counterparties ?? [],
       customCategories: collections.customCategories ?? [],
+      showSettlementOnBalance: collections.settings?.showSettlementOnBalance,
     },
   });
 }

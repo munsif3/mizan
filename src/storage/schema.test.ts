@@ -154,6 +154,13 @@ describe("migrate (legacy member data -> v5 members)", () => {
 });
 
 describe("migrate (v5 passthrough and fresh data)", () => {
+  it("keeps settle-up on Balance for older households and preserves a later choice", () => {
+    expect(migrate({ schemaVersion: 19, transactions: [], settings: {} }).settings.showSettlementOnBalance).toBe(true);
+    const hidden = { ...emptyData(), settings: { ...emptyData().settings, showSettlementOnBalance: false } };
+    // Also the backup round trip: a JSON copy comes back unchanged.
+    expect(migrate(JSON.parse(JSON.stringify(hidden)))).toEqual(hidden);
+  });
+
   it("defaults missing settlements during the schema bump and preserves valid records", () => {
     expect(migrate({ schemaVersion: 18, transactions: [], settings: {} }).settlements).toEqual([]);
     const settlement = {
@@ -251,7 +258,7 @@ describe("migrate (v7 income portions)", () => {
       schemaVersion: 6,
       settings: { members: [{ id: "m", name: "Member", color: "#123456", income: 1000 }], currency: "LKR" },
     });
-    expect(data.schemaVersion).toBe(19);
+    expect(data.schemaVersion).toBe(20);
     expect(data.settings.members[0]?.portions).toEqual([
       { id: "por_m", label: "Monthly income", amount: 1000, currency: "LKR", taxRate: 0, taxWithheld: true, window: null, schedule: { frequency: "monthly" }, budgetTreatment: "ordinary" },
     ]);
@@ -338,7 +345,7 @@ describe("migrate (v13 -> v14 scheduled income)", () => {
       },
       incomeReceipts: [{ id: "old", month: "2026-07", memberId: "m", portionId: "salary", amount: 1100 }],
     });
-    expect(data.schemaVersion).toBe(19);
+    expect(data.schemaVersion).toBe(20);
     expect(data.settings.members[0]?.portions[0]).toMatchObject({
       schedule: { frequency: "monthly" },
       budgetTreatment: "ordinary",
@@ -441,7 +448,7 @@ describe("migrate (v11 -> v12 purpose and beneficiary classification)", () => {
 
   it("preserves purpose categories and separates valid legacy personal beneficiaries", () => {
     const data = migrate(source);
-    expect(data.schemaVersion).toBe(19);
+    expect(data.schemaVersion).toBe(20);
     expect(data.transactions.map(({ id, category, beneficiary }) => ({ id, category, beneficiary }))).toEqual([
       { id: "shared", category: "food", beneficiary: { type: "household" } },
       { id: "personal", category: "uncategorized", beneficiary: { type: "member", memberId: "sam" } },
@@ -572,7 +579,7 @@ describe("migrate (v9 shared contributions -> v10 allocations)", () => {
 
   it("preserves valid statement-backed contribution links", () => {
     const data = migrate(source);
-    expect(data.schemaVersion).toBe(19);
+    expect(data.schemaVersion).toBe(20);
     expect(data.sharedContributions).toEqual([{
       id: "c1",
       allocations: [{ expenseTransactionId: "loan", amount: 125000 }],
@@ -717,7 +724,7 @@ describe("schema v16 household continuity", () => {
         },
       }],
     });
-    expect(current.schemaVersion).toBe(19);
+    expect(current.schemaVersion).toBe(20);
     expect(current.settings.members[0]?.lifecycle).toMatchObject({ inactiveReason: "left" });
     expect(current.accounts[0]?.coverage?.throughDate).toBe("2026-07-31");
 
@@ -798,7 +805,7 @@ describe("schema v17 holdings, commitments, and transfer decisions", () => {
       ],
     });
 
-    expect(data.schemaVersion).toBe(19);
+    expect(data.schemaVersion).toBe(20);
     expect(data.assetHoldings[0]).toMatchObject({ id: "policy", owner: "unassigned" });
     expect(data.assetHoldings[0]?.linkedAccountId).toBeUndefined();
     expect(data.fixedCosts[0]).toMatchObject({ holdingId: "policy", totalAmount: 1_080_003 });
@@ -825,7 +832,7 @@ describe("schema v17 -> v18 account statement cadence", () => {
     // Absence means monthly, so pre-v18 households behave correctly without a
     // mass document rewrite on first load.
     const data = migrate({ ...base, accounts: [v17Account] });
-    expect(data.schemaVersion).toBe(19);
+    expect(data.schemaVersion).toBe(20);
     expect(data.accounts[0]?.cadence).toBeUndefined();
     expect(data.accounts[0]?.coverage?.throughDate).toBe("2026-07-01");
   });
@@ -882,7 +889,7 @@ describe("schema v17 -> v18 account statement cadence", () => {
   });
 
   it("refuses data written by a newer schema instead of dropping the new field", () => {
-    expect(() => migrate({ ...base, schemaVersion: 20, accounts: [v17Account] }))
-      .toThrow(/schema v20.*Update Mizan/i);
+    expect(() => migrate({ ...base, schemaVersion: 21, accounts: [v17Account] }))
+      .toThrow(/schema v21.*Update Mizan/i);
   });
 });

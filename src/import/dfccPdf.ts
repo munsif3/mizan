@@ -3,7 +3,7 @@ import { parseAmount } from "../domain/money";
 import type { Transaction } from "../domain/types";
 import { makeImportedTransaction } from "./importedTransaction";
 import { extractLines, withPdf, type PdfLine } from "./pdfText";
-import type { StatementParser } from "./types";
+import type { ParsedStatement, StatementParser } from "./types";
 
 const DATE_CELL = /^\d{2}\/\d{2}\/\d{4}$/;
 const STOP_WORD = /^(sub\s*total|total|opening balance|closing balance)/i;
@@ -14,6 +14,26 @@ const STOP_WORD = /^(sub\s*total|total|opening balance|closing balance)/i;
 // this bounds the continuation heuristic to lines that are actually adjacent,
 // on top of the STOP_WORD denylist below.
 const MAX_CONTINUATION_GAP = 12;
+
+/**
+ * The period printed beside the first page's trilingual "Statement Period" label
+ * as an ISO range. The label can share its row with the range or sit on a row just
+ * above or below it, so nearby rows are checked, but only a full range counts: the
+ * payment due date is a single date and must never be read as coverage. Two
+ * different ranges near a label mean the layout is not understood, so none is used.
+ */
+function statedPeriod(lines: PdfLine[]): { start?: string; end?: string } {
+  const texts = lines.map((line) => line.cells.join(" "));
+  const ranges = new Map<string, { start: string; end: string }>();
+  texts.forEach((text, index) => {
+    if (!/statement\s+period/i.test(text)) return;
+    const nearby = texts.slice(Math.max(0, index - 2), index + 3).join("\n");
+    for (const match of nearby.matchAll(/(\d{4}-\d{2}-\d{2})\s*(?:-|\u2013|\u2014|to)\s*(\d{4}-\d{2}-\d{2})/gi)) {
+      ranges.set(match[0], { start: toISODate(match[1]), end: toISODate(match[2]) });
+    }
+  });
+  return ranges.size === 1 ? [...ranges.values()][0]! : {};
+}
 
 /**
  * Verified against a real DFCC statement. Two things rule out a
@@ -35,7 +55,7 @@ const MAX_CONTINUATION_GAP = 12;
  * row) — a lone-cell line right after a transaction row is treated as a
  * continuation of that transaction's description, not a new row.
  */
-export function parseLines(lines: PdfLine[], fallbackAccount: string): Transaction[] {
+export function parseLines(lines: PdfLine[], fallbackAccount: string): ParsedStatement {
   const fullText = lines.map((line) => line.cells.join(" ")).join("\n");
   // e.g. "489099******0001 - 000011112222 - ALEX EXAMPLE"
   const banner = fullText.match(/(\d{4,6}\*+\d{4})\s*-\s*\d+\s*-\s*[A-Z .]+/);
@@ -89,10 +109,10 @@ export function parseLines(lines: PdfLine[], fallbackAccount: string): Transacti
   if (!transactions.length) {
     throw new Error("Opened the PDF, but could not find a transaction table in a known format.");
   }
-  return transactions;
+  return { transactions, sections: [{ account, ...(banner ? statedPeriod(lines) : {}) }] };
 }
 
-async function parse(file: File, password: string): Promise<Transaction[]> {
+async function parse(file: File, password: string): Promise<ParsedStatement> {
   return withPdf(file, password, async (doc) => {
     const lines = await extractLines(doc);
     return parseLines(lines, file.name.replace(/\.[^.]+$/, ""));

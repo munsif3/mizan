@@ -22,9 +22,22 @@ export function resolveAccountLabel(raw: string, accounts: Account[]): string {
 }
 
 /** Resolve raw statement text to the full registered-account record. */
-function resolveAccount(raw: string, accounts: Account[], date = ""): Account | undefined {
+function resolveAccount(raw: string, accounts: readonly Account[], date = ""): Account | undefined {
+  return matchStatementAccount(raw, accounts, date).account;
+}
+
+/**
+ * The account raw statement text lands on, and whether another account matched
+ * equally well. Rows still need one deterministic home, but a tie is not strong
+ * enough to move an account's coverage on its own.
+ */
+export function matchStatementAccount(
+  raw: string,
+  accounts: readonly Account[],
+  date = "",
+): { account?: Account; ambiguous: boolean } {
   const text = normalize(raw);
-  if (!text) return undefined;
+  if (!text) return { ambiguous: false };
   const candidates: { account: Account; length: number }[] = [];
   for (const account of accounts) {
     if (date && !accountActiveOn(account, date)) continue;
@@ -35,9 +48,13 @@ function resolveAccount(raw: string, accounts: Account[], date = ""): Account | 
       if (candidate && text.includes(candidate)) candidates.push({ account, length: candidate.length });
     }
   }
-  if (!candidates.length) return undefined;
   candidates.sort((a, b) => b.length - a.length || a.account.label.localeCompare(b.account.label));
-  return candidates[0]!.account;
+  const [best] = candidates;
+  if (!best) return { ambiguous: false };
+  return {
+    account: best.account,
+    ambiguous: candidates.some((item) => item.length === best.length && item.account.id !== best.account.id),
+  };
 }
 
 /** Resolve a transaction through its stable account id before trying imported text. */

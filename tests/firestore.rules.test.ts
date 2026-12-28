@@ -65,6 +65,7 @@ function cloudSettings(updatedBy: string, schemaVersion: number = CLOUD_HOUSEHOL
     currency: "LKR",
     locale: "en-LK",
     fxRates: {},
+    showSettlementOnBalance: true,
     updatedAt: "2026-07-15T00:02:00.000Z",
     updatedBy,
   };
@@ -132,36 +133,73 @@ describe("Firestore household authorization", () => {
     await assertSucceeds(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/snapshots/rev_1/efficiencyPlans/plan_1`), { id: "plan_1", action: "reduce" }));
   });
 
-  it("keeps weekly close progress per user and allows resumable partial answers", async () => {
+  it("keeps monthly close progress per user and allows resumable partial answers", async () => {
     const owner = environment.authenticatedContext("owner").firestore();
     const outsider = environment.authenticatedContext("outsider").firestore();
     const record = {
-      id: "weekly_close_owner_2026-W31",
+      id: "monthly_close_owner_2031-03",
       householdId: HOUSEHOLD_ID,
       uid: "owner",
-      weekIso: "2026-W31",
+      month: "2031-03",
       closedAt: "",
       stepsCompleted: ["catch-up"],
       sortedCount: 4,
     };
+    const path = `households/${HOUSEHOLD_ID}/monthlyCloses/${record.id}`;
 
-    await assertSucceeds(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/weeklyCloses/${record.id}`), record));
-    await assertSucceeds(getDoc(doc(owner, `households/${HOUSEHOLD_ID}/weeklyCloses/${record.id}`)));
+    await assertSucceeds(setDoc(doc(owner, path), record));
+    await assertSucceeds(getDoc(doc(owner, path)));
     await assertSucceeds(getDocs(query(
-      collection(owner, `households/${HOUSEHOLD_ID}/weeklyCloses`),
+      collection(owner, `households/${HOUSEHOLD_ID}/monthlyCloses`),
       where("uid", "==", "owner"),
     )));
-    await assertFails(getDoc(doc(outsider, `households/${HOUSEHOLD_ID}/weeklyCloses/${record.id}`)));
-    await assertFails(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/weeklyCloses/${record.id}`), { ...record, uid: "someone-else" }));
-    await assertFails(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/weeklyCloses/${record.id}`), { ...record, injected: true }));
-    await assertFails(deleteDoc(doc(owner, `households/${HOUSEHOLD_ID}/weeklyCloses/${record.id}`)));
+    await assertFails(getDoc(doc(outsider, path)));
+    await assertFails(setDoc(doc(outsider, `households/${HOUSEHOLD_ID}/monthlyCloses/theirs`), { ...record, id: "theirs", uid: "outsider" }));
+    for (const invalid of [
+      { uid: "someone-else" },
+      { injected: true },
+      { month: "2031-13" },
+      { month: "2031-W12" },
+      { stepsCompleted: ["skip"] },
+      { sortedCount: -1 },
+      { householdId: "other" },
+    ]) {
+      await assertFails(setDoc(doc(owner, path), { ...record, ...invalid }));
+    }
+    await assertFails(deleteDoc(doc(owner, path)));
 
-    await assertSucceeds(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/weeklyCloses/${record.id}`), {
+    await assertSucceeds(setDoc(doc(owner, path), {
       ...record,
-      closedAt: "2026-07-31T16:00:00.000Z",
+      closedAt: "2031-04-06T16:00:00.000Z",
       stepsCompleted: ["catch-up", "sort", "read", "decide"],
       committedPlanId: "plan_1",
     }));
+  });
+
+  it("does not let one member read or overwrite another member's close", async () => {
+    const path = `households/${HOUSEHOLD_ID}/monthlyCloses/theirs`;
+    const theirs = {
+      id: "theirs", householdId: HOUSEHOLD_ID, uid: "partner", month: "2031-03", closedAt: "", stepsCompleted: [], sortedCount: 0,
+    };
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), path), theirs);
+    });
+    const owner = environment.authenticatedContext("owner").firestore();
+    await assertFails(getDoc(doc(owner, path)));
+    await assertFails(setDoc(doc(owner, path), { ...theirs, uid: "owner" }));
+  });
+
+  it("keeps earlier weekly records readable to their author and frozen", async () => {
+    const path = `households/${HOUSEHOLD_ID}/weeklyCloses/old`;
+    const old = { id: "old", householdId: HOUSEHOLD_ID, uid: "owner", weekIso: "2031-W12", closedAt: "", stepsCompleted: [], sortedCount: 0 };
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), path), old);
+    });
+    const owner = environment.authenticatedContext("owner").firestore();
+    await assertSucceeds(getDoc(doc(owner, path)));
+    await assertFails(updateDoc(doc(owner, path), { sortedCount: 1 }));
+    await assertFails(deleteDoc(doc(owner, path)));
+    await assertFails(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/weeklyCloses/new`), { ...old, id: "new" }));
   });
 
   it("keeps settlements append-only and bound to the recording user", async () => {
@@ -183,6 +221,29 @@ describe("Firestore household authorization", () => {
     const snapshotPath = `households/${HOUSEHOLD_ID}/snapshots/rev_1/settlements/snapshot_settlement`;
     await assertSucceeds(setDoc(doc(owner, snapshotPath), settlementDoc("snapshot_settlement", { __order: 1 })));
     await assertFails(updateDoc(doc(owner, snapshotPath), { amount: 6 }));
+  });
+
+  it("lets a full rewrite carry over somebody else's settlements, but only exact copies", async () => {
+    const at = (revision: string, id: string) => `households/${HOUSEHOLD_ID}/snapshots/${revision}/settlements/${id}`;
+    const theirs = (index: number, overrides: Record<string, unknown> = {}) =>
+      settlementDoc(`theirs_${index}`, { settledByUid: "partner", __order: 1_000 + index, ...overrides });
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), `households/${HOUSEHOLD_ID}/snapshotManifest/current`), manifest("owner"));
+      for (let index = 0; index < 8; index += 1) await setDoc(doc(context.firestore(), at("rev_1", `theirs_${index}`)), theirs(index));
+    });
+    const owner = environment.authenticatedContext("owner").firestore();
+    const outsider = environment.authenticatedContext("outsider").firestore();
+
+    await assertFails(setDoc(doc(owner, at("rev_2", "theirs_0")), theirs(0, { amount: 11 })));
+    await assertFails(setDoc(doc(owner, at("rev_2", "theirs_0")), theirs(0, { settledByUid: "somebody" })));
+    await assertFails(setDoc(doc(owner, at("rev_2", "theirs_9")), theirs(9)));
+    await assertFails(setDoc(doc(owner, at("rev_1", "theirs_9")), theirs(9)));
+    await assertFails(setDoc(doc(outsider, at("rev_2", "theirs_0")), theirs(0)));
+
+    // As many as the client puts in one batch.
+    const batch = writeBatch(owner);
+    for (let index = 0; index < 8; index += 1) batch.set(doc(owner, at("rev_2", `theirs_${index}`)), theirs(index, { __order: index }));
+    await assertSucceeds(batch.commit());
   });
 
   it("permits only the invite-proven user to add itself as a regular member", async () => {
@@ -437,6 +498,7 @@ describe("Firestore household authorization", () => {
     await assertFails(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/settings/current`), cloudSettings("owner", 99)));
     await assertFails(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/snapshots/rev_1`), cloudSettings("owner", 99)));
     // Within range stays allowed.
+    await assertFails(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/settings/current`), { ...cloudSettings("owner"), showSettlementOnBalance: "no" }));
     await assertSucceeds(setDoc(doc(owner, `households/${HOUSEHOLD_ID}/settings/current`), cloudSettings("owner")));
 
     const stuffed = { id: "txn_big", ...Object.fromEntries(Array.from({ length: 128 }, (_, index) => [`k${index}`, index])) };

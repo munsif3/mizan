@@ -26,7 +26,7 @@ describe("parseCardStatement", () => {
       { txId: 3, postDate: "02 JUN", txDate: "01 JUN", description: "KEELLS SUPER WATTALA", txCurrency: "LKR", txAmount: 12450, txConvertedAmount: 12450, crDr: "Dr" },
     ]);
 
-    const txns = parseCardStatement(html, "fallback");
+    const { transactions: txns } = parseCardStatement(html, "fallback");
     expect(txns).toHaveLength(3);
     expect(txns.every((t) => t.beneficiary.type === "unassigned")).toBe(true);
     expect(txns[0]).toMatchObject({ date: "2026-05-21", description: "UBER EATS", amount: 4080, direction: "debit", category: "uncategorized" });
@@ -46,7 +46,7 @@ describe("parseCardStatement", () => {
     const html = statementHtml([
       { txId: 1, postDate: "10 JUN", txDate: "10 JUN", description: "GOOGLE YOUTUBE", txCurrency: "USD", txAmount: 12.99, txConvertedAmount: 4180.5, crDr: "Dr" },
     ]);
-    const txns = parseCardStatement(html, "fallback");
+    const { transactions: txns } = parseCardStatement(html, "fallback");
     expect(txns[0]!.amount).toBe(4180.5);
   });
 
@@ -60,6 +60,38 @@ describe("parseCardStatement", () => {
     const html = statementHtml([
       { txId: 1, postDate: "25 MAY", txDate: "25 MAY", description: "PAYMENT", txCurrency: "LKR", txAmount: 1000, txConvertedAmount: 1000, crDr: "Cr" },
     ]);
-    expect(parseCardStatement(html, "x")[0]).toMatchObject({ amount: 1000, direction: "credit", kind: "account_credit" });
+    expect(parseCardStatement(html, "x").transactions[0]).toMatchObject({ amount: 1000, direction: "credit", kind: "account_credit" });
+  });
+
+  it("returns the stated period for each card, whatever the rows' own dates say", () => {
+    const row = (txDate: string) => ({ txId: 1, postDate: txDate, txDate, description: "SAMPLE SHOP", txCurrency: "LKR", txAmount: 10, txConvertedAmount: 10, crDr: "Dr" });
+    const cards = [
+      { cardNo: "400000*****0001", consumerTransactions: [row("23 DEC"), row("02 JAN")] },
+      { cardNo: "400000*****0002", consumerTransactions: [] },
+      { cardNo: "400000*****0003" },
+      { consumerTransactions: [row("03 JAN")] },
+    ];
+    const { transactions, sections } = parseCardStatement(`<script>
+      var cardTransactionsDataList = ${JSON.stringify(cards)};
+      var statementPeriod = "24-Dec-2030 to 23-Jan-2031" ;
+    </script>`, "fallback");
+    expect(transactions.map((txn) => txn.date)).toEqual(["2030-12-23", "2031-01-02", "2031-01-03"]);
+    const period = { start: "2030-12-24", end: "2031-01-23" };
+    expect(sections).toEqual([
+      { account: "NTB 400000*****0001", ...period },
+      { account: "NTB 400000*****0002", ...period },
+      // A missing row list or an unnamed card is not proof of a quiet month.
+      { account: "NTB 400000*****0003" },
+      { account: "fallback" },
+    ]);
+  });
+
+  it("accepts a quiet month with a stated period but not an empty statement without one", () => {
+    expect(parseCardStatement(statementHtml([]), "x")).toEqual({
+      transactions: [],
+      sections: [{ account: "NTB 370000*****0002", start: "2026-05-24", end: "2026-06-23" }],
+    });
+    expect(() => parseCardStatement(statementHtml([], "soon"), "x")).toThrow(/found no card transactions/i);
+    expect(() => parseCardStatement(statementHtml([], "24-May-2026 to 31-Jun-2026"), "x")).toThrow(/found no card transactions/i);
   });
 });

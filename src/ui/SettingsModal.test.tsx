@@ -19,6 +19,7 @@ function baseProps(data: AppData): ComponentProps<typeof SettingsModal> {
     data,
     onUpdateMembers: () => {},
     onUpdateTarget: () => {},
+    onUpdateShowSettlement: () => {},
     onUpdateCurrency: () => {},
     onUpdateFxRates: () => {},
     onUpdateFixedCosts: () => {},
@@ -91,6 +92,7 @@ describe("SettingsModal recurring commitments", () => {
           data={data}
           onUpdateMembers={(members) => setData((value) => ({ ...value, settings: { ...value.settings, members } }))}
           onUpdateTarget={() => {}}
+          onUpdateShowSettlement={() => {}}
           onUpdateCurrency={() => {}}
           onUpdateFxRates={() => {}}
           onUpdateFixedCosts={(fixedCosts) => setData((value) => ({ ...value, fixedCosts }))}
@@ -165,6 +167,7 @@ describe("SettingsModal recurring commitments", () => {
       data: emptyData(),
       onUpdateMembers: () => {},
       onUpdateTarget: () => {},
+      onUpdateShowSettlement: () => {},
       onUpdateCurrency: () => {},
       onUpdateFxRates: () => {},
       onUpdateFixedCosts: () => {},
@@ -405,6 +408,7 @@ describe("SettingsModal recurring commitments", () => {
       data,
       onUpdateMembers: () => {},
       onUpdateTarget: () => {},
+      onUpdateShowSettlement: () => {},
       onUpdateCurrency: () => {},
       onUpdateFxRates: () => {},
       onUpdateFixedCosts: () => {},
@@ -474,6 +478,7 @@ describe("SettingsModal recurring commitments", () => {
       data,
       onUpdateMembers: () => {},
       onUpdateTarget: () => {},
+      onUpdateShowSettlement: () => {},
       onUpdateCurrency: () => {},
       onUpdateFxRates: () => {},
       onUpdateFixedCosts: () => {},
@@ -699,6 +704,7 @@ describe("SettingsModal recurring commitments", () => {
         data={data}
         onUpdateMembers={onUpdateMembers}
         onUpdateTarget={() => {}}
+        onUpdateShowSettlement={() => {}}
         onUpdateCurrency={() => {}}
         onUpdateFxRates={() => {}}
         onUpdateFixedCosts={() => {}}

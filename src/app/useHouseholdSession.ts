@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authErrorMessage, signInWithGoogle, signOutUser, useAuthState } from "../auth/authStore";
 import { clearTransactionHistory } from "../domain/dataCleanup";
-import type { AppData, CategoryKey, WeeklyClose } from "../domain/types";
+import type { AppData, CategoryKey, MonthlyClose } from "../domain/types";
 import { getFirebaseServices } from "../firebase/client";
 import {
   FirestoreHouseholdRepository,
@@ -95,8 +95,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
   const [legacyPresent, setLegacyPresent] = useState(() => hasLegacyLocalData());
   const [view, setView] = useState<View>("balance");
   const [month, setMonth] = useState("");
-  const [lastCheckInByHousehold, setLastCheckInByHousehold] = useState<Record<string, string>>({});
-  const [weeklyCloses, setWeeklyCloses] = useState<WeeklyClose[]>([]);
+  const [monthlyCloses, setMonthlyCloses] = useState<MonthlyClose[]>([]);
   const [notice, setNotice] = useState("");
   const [householdMeta, setHouseholdMeta] = useState<HouseholdMeta | null>(null);
   const [availableHouseholds, setAvailableHouseholds] = useState<UserHouseholdLink[]>([]);
@@ -113,7 +112,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     setRepository(null);
     setHouseholdMeta(null);
     setData(emptyData());
-    setWeeklyCloses([]);
+    setMonthlyCloses([]);
     writeLocalConvenience(ACTIVE_HOUSEHOLD_KEY, "");
     setAvailableHouseholds((current) => current.filter((item) => item.householdId !== removedId));
     setBootstrapPhase("needs-household");
@@ -127,7 +126,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     adoptLoadedData,
     flushPendingAutosave,
     saveAuthoritativeSnapshot,
-    saveWeeklyClose: writeWeeklyClose,
+    saveMonthlyClose: writeMonthlyClose,
     saveSettlement: writeSettlement,
   } = useCloudSync({ repository, data, setData, clearUndo, setSyncStatus, onAccessRemoved });
 
@@ -165,7 +164,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     setRepository(null);
     setHouseholdMeta(null);
     setData(emptyData());
-    setWeeklyCloses([]);
+    setMonthlyCloses([]);
     setBootstrapPhase("loading-profile");
     setBootstrapError("");
     setSyncStatus(sync.syncing("Loading cloud profile"));
@@ -187,7 +186,6 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
           beneficiary: beneficiaryFilterValue(profile.beneficiaryFilter),
           payer: payerFilterValue(profile.payerFilter),
         });
-        setLastCheckInByHousehold(profile.lastCheckInByHousehold);
 
         const householdId = profile.activeHouseholdId || readLocalConvenience(ACTIVE_HOUSEHOLD_KEY);
         if (!householdId) {
@@ -211,8 +209,8 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
           startupMeasure("household-data", "household-start", "data-ready");
           return cloudData;
         });
-        const weeklyClosesRequest = repo.loadWeeklyCloses?.() ?? Promise.resolve([]);
-        const [meta, cloudData, loadedWeeklyCloses] = await Promise.all([metaRequest, dataRequest, weeklyClosesRequest]);
+        const monthlyClosesRequest = repo.loadMonthlyCloses?.() ?? Promise.resolve([]);
+        const [meta, cloudData, loadedMonthlyCloses] = await Promise.all([metaRequest, dataRequest, monthlyClosesRequest]);
         if (cancelled) return;
         const activated = await activateHousehold(
           meta,
@@ -223,7 +221,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
             isCancelled: () => cancelled,
             rethrow: true,
           },
-          { repo, cloudData, weeklyCloses: loadedWeeklyCloses },
+          { repo, cloudData, monthlyCloses: loadedMonthlyCloses },
         );
         if (!cancelled && activated) profileLoaded.current = true;
       } catch (error) {
@@ -251,11 +249,10 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
         categoryFilter: ledgerFilters.category,
         beneficiaryFilter: ledgerFilters.beneficiary,
         payerFilter: ledgerFilters.payer,
-        lastCheckInByHousehold,
       }).catch((error) => setSyncStatus(sync.error(`Could not save cloud profile: ${(error as Error).message}`)));
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [auth, services, householdMeta?.id, privacy, theme, view, month, ledgerFilters, lastCheckInByHousehold]);
+  }, [auth, services, householdMeta?.id, privacy, theme, view, month, ledgerFilters]);
 
   useEffect(() => {
     if (!repository || bootstrapPhase !== "ready") return;
@@ -316,11 +313,6 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
       setMonth("");
       setLedgerFilters(EMPTY_LEDGER_FILTERS);
       setView("balance");
-      setLastCheckInByHousehold((previous) => {
-        const next = { ...previous };
-        delete next[householdMeta.id];
-        return next;
-      });
       if (legacyPresent || hasLegacyLocalData()) finishLegacyMigration();
       setSyncStatus(sync.synced(`Household reset. Ready to set up ${householdMeta.name}`));
       setNotice(`${householdMeta.name} was reset. The household and invite are still active.`);
@@ -340,7 +332,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
       isCancelled?: () => boolean;
       rethrow?: boolean;
     },
-    prepared?: { repo: FirestoreHouseholdRepository; cloudData: AppData; weeklyCloses?: WeeklyClose[] },
+    prepared?: { repo: FirestoreHouseholdRepository; cloudData: AppData; monthlyCloses?: MonthlyClose[] },
   ) {
     if (auth.status !== "signed-in" || !services) return false;
     const activation = options.activation ?? ++activationVersion.current;
@@ -348,10 +340,10 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     try {
       const repo = prepared?.repo ?? new FirestoreHouseholdRepository(services.db, meta.id, auth.user.uid);
       const cloudData = prepared?.cloudData ?? await repo.load();
-      const loadedWeeklyCloses = prepared?.weeklyCloses ?? await repo.loadWeeklyCloses?.() ?? [];
+      const loadedMonthlyCloses = prepared?.monthlyCloses ?? await repo.loadMonthlyCloses?.() ?? [];
       if (isCancelled()) return false;
       adoptLoadedData(cloudData);
-      setWeeklyCloses(loadedWeeklyCloses);
+      setMonthlyCloses(loadedMonthlyCloses);
       clearUndo();
       resetTransientState();
       if (!options.preserveViewState) {
@@ -364,7 +356,8 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
       setBootstrapError("");
       setBootstrapPhase("ready");
       setSyncStatus(sync.synced(`Synced with ${meta.name}`));
-      setNotice(`Using household: ${meta.name}.`);
+      // Worth saying after a switch; on every ordinary open it only pushes the next step down.
+      setNotice(options.preserveViewState ? "" : `Using household: ${meta.name}.`);
       if (options.persistSelection === true) {
         void saveUserProfile(services.db, auth.user.uid, { activeHouseholdId: meta.id })
           .catch((error) => setSyncStatus(sync.error(`Could not save cloud profile: ${(error as Error).message}`)));
@@ -482,7 +475,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
       setRepository(null);
       setHouseholdMeta(null);
       setData(emptyData());
-      setWeeklyCloses([]);
+      setMonthlyCloses([]);
       writeLocalConvenience(ACTIVE_HOUSEHOLD_KEY, "");
       setAvailableHouseholds((current) => current.filter((item) => item.householdId !== leavingId));
       setBootstrapPhase("needs-household");
@@ -517,8 +510,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     setHouseholdMeta(null);
     setAvailableHouseholds([]);
     setData(emptyData());
-    setWeeklyCloses([]);
-    setLastCheckInByHousehold({});
+    setMonthlyCloses([]);
     setMonth("");
     setView("balance");
     setLedgerFilters(EMPTY_LEDGER_FILTERS);
@@ -549,11 +541,9 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     setTheme,
     ledgerFilters,
     setLedgerFilters,
-    lastCheckInByHousehold,
-    setLastCheckInByHousehold,
-    weeklyCloses,
-    setWeeklyCloses,
-    saveWeeklyClose: writeWeeklyClose,
+    monthlyCloses,
+    setMonthlyCloses,
+    saveMonthlyClose: writeMonthlyClose,
     saveSettlement: writeSettlement,
     notice,
     setNotice,

@@ -3,6 +3,7 @@ import { categoryOptions } from "../domain/categories";
 import type { AppData } from "../domain/types";
 import type { ThemePreference } from "../household/types";
 import type { LedgerFilters } from "../ui/TransactionsView";
+import { tellPhone } from "../platform/phone";
 import { readLocalConvenience, writeLocalConvenience } from "./localConvenience";
 import type { BootstrapPhase } from "./useHouseholdSession";
 
@@ -48,6 +49,7 @@ export function useBrowserPreferences(data: AppData, bootstrapPhase: BootstrapPh
       "content",
       theme === "dark" ? "#0d1713" : "#f4efe6",
     );
+    tellPhone("theme", { dark: theme === "dark" });
   }, [theme]);
 
   useEffect(() => {

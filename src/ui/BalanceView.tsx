@@ -1,38 +1,12 @@
-import type { CSSProperties } from "react";
+import type { ComponentProps, CSSProperties } from "react";
+import type { Phone } from "../app/usePhone";
 import { monthCompletenessLabel, type AccountCoverageRow, type MonthCompleteness } from "../domain/accountCoverage";
-import { monthLabel } from "../domain/dates";
+import { dayLabel, fullMonthLabel, monthName } from "../domain/dates";
 import { BalanceInstrument } from "./BalanceInstrument";
 import { Button, Disclosure, MoneyValue } from "./bits";
-import { useHomeViewModel, type HomeViewModel, type HomeViewProps } from "./HomeView";
-import type { HomeActionFamily } from "./homeActions";
-import { WeeklyRitualCard } from "./WeeklyClose";
-
-const MEASUREMENT_BLOCKERS = new Set<HomeActionFamily>([
-  "account_coverage",
-  "income_currency_review",
-  "missing_exchange_rate",
-  "recent_activity",
-]);
-
-function fullMonthLabel(month: string): string {
-  const [year, rawMonth] = month.split("-").map(Number);
-  if (!year || !rawMonth) return monthLabel(month);
-  return new Intl.DateTimeFormat("en", {
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(new Date(Date.UTC(year, rawMonth - 1, 1)));
-}
-
-function readableDate(date: string): string {
-  const [year, month, day] = date.split("-").map(Number);
-  if (!year || !month || !day) return date;
-  return new Intl.DateTimeFormat("en", {
-    day: "numeric",
-    month: "long",
-    timeZone: "UTC",
-  }).format(new Date(Date.UTC(year, month - 1, day)));
-}
+import { closeBlockers, useHomeViewModel, type HomeViewModel, type HomeViewProps } from "./HomeView";
+import { CashCard } from "./CashCard";
+import { PhoneCard, PhoneQuestion } from "./PhoneCard";
 
 function ordinal(day: number): string {
   const remainder = day % 100;
@@ -219,8 +193,8 @@ function Verdict({ model }: { model: HomeViewModel }) {
       {hasActivity && (
         <p className="balance-boundary mz-body-l">
           {!s.isCurrentMonth && !model.completeness.complete && "Provisional totals. "}
-          Measured, not projected — every rupee above traces to a statement line dated on or before{" "}
-          <strong>{readableDate(s.latestTransactionDate)}</strong>.
+          Measured, not projected — every rupee above traces to a line in your ledger dated on or before{" "}
+          <strong>{dayLabel(s.latestTransactionDate)}</strong>.
           {behind && exposedAccount && exposure.amount > 0 && (
             <>
               {" "}{exposedAccount.ownerLabel}&apos;s {exposedAccount.account.label}{" "}
@@ -241,47 +215,87 @@ function Verdict({ model }: { model: HomeViewModel }) {
   );
 }
 
-function NextActionCard({
-  model,
-  onOpenBooks,
-}: {
-  model: HomeViewModel;
-  onOpenBooks: () => void;
-}) {
-  const action = model.attentionItems.find((item) => item.family !== "weekly_check_in");
-  if (!action) {
+/** The only thing Balance asks for. Everything else waits in The Books. */
+function NextStepCard({ model }: { model: HomeViewModel }) {
+  const { monthlyClose: close, onOpenMonthlyClose, onOpenImport } = model;
+  if (!close || !onOpenMonthlyClose) return null;
+  const month = monthName(close.month);
+  const { stage, completeness, questionCount, nextDate } = close;
+
+  if (stage === "closed" || stage === "wait") {
     return (
-      <section className="balance-action-card calm">
-        <span className="mz-eyebrow">Checked</span>
-        <h2 className="mz-display-m">Nothing is waiting.</h2>
+      <section className="balance-action-card calm" data-close-stage={stage}>
+        <h2 className="mz-display-m">
+          {stage === "closed" ? `${month} is closed.` : `${month}'s last statement isn't out yet.`}
+        </h2>
         <p className="mz-body">
-          Account coverage, statement activity, new items, income confirmations, settle-up, and commitments are clear.
+          Nothing to do until {nextDate ? `about ${dayLabel(nextDate)}` : "the next statements arrive"}.
         </p>
+        <button type="button" className="link-button" onClick={onOpenMonthlyClose}>
+          {stage === "closed" ? "See the receipt" : "Start early"}
+        </button>
+      </section>
+    );
+  }
+
+  if (stage === "upload") {
+    const missing = completeness.rows.filter((row) => row.status !== "covered" && row.status !== "manual");
+    return (
+      <section className="balance-action-card" data-close-stage={stage}>
+        <span className="mz-eyebrow">Next step</span>
+        <h2 className="mz-display-m">
+          {missing.length > 1 ? `Upload statements for ${missing.length} accounts` : `Upload ${month}'s statement`}
+        </h2>
+        {missing.length > 0 && (
+          <ul className="balance-missing-list">
+            {missing.map((row) => (
+              <li key={row.account.id}>
+                <strong>{row.account.label}</strong>
+                <span>{row.throughDate ? `after ${dayLabel(row.throughDate)}` : `up to ${dayLabel(row.requiredThroughDate)}`}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="balance-action-buttons">
-          <Button variant="secondary" onClick={onOpenBooks}>Open the books</Button>
+          <Button variant="primary" onClick={onOpenImport}>Upload statements</Button>
+          {missing.length > 0 && (
+            <button type="button" className="link-button" onClick={onOpenMonthlyClose}>Don&apos;t have one?</button>
+          )}
         </div>
       </section>
     );
   }
 
-  const blocksMeasurement = MEASUREMENT_BLOCKERS.has(action.family);
+  // Income answers belong to the month on screen, so only ask here when that is the one being closed.
+  const blocker = model.s.month === close.month ? closeBlockers(model)[0] : undefined;
+  if (stage === "read" && blocker?.target.kind === "button") {
+    return (
+      <section className="balance-action-card" data-close-stage={stage} data-action-family={blocker.family}>
+        <span className="mz-eyebrow">Next step</span>
+        <h2 className="mz-display-m">{blocker.title}</h2>
+        <p className="mz-body">{blocker.body}</p>
+        <div className="balance-action-buttons">
+          <Button variant="primary" onClick={blocker.target.onSelect}>{blocker.target.label}</Button>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section
-      className={`balance-action-card ${blocksMeasurement ? "blocking" : ""}`}
-      data-action-count={action.count}
-      data-action-family={action.family}
-    >
-      <div className="balance-action-meta">
-        <span className="mz-eyebrow">{blocksMeasurement ? "Make it measured" : "Do this next"}</span>
-        <span className="balance-time-pill">{action.estimateMinutes} min</span>
-      </div>
-      <h2 className="mz-display-m">{action.title}</h2>
-      <p className="mz-body">{action.body}</p>
+    <section className="balance-action-card" data-close-stage={stage}>
+      <span className="mz-eyebrow">Next step</span>
+      <h2 className="mz-display-m">
+        {stage === "questions" ? `Answer ${questionCount} question${questionCount === 1 ? "" : "s"}` : `Read ${month}`}
+      </h2>
+      <p className="mz-body">
+        {stage === "questions"
+          ? "The rest is already sorted. What you answer now is remembered."
+          : `One page${completeness.complete ? "" : ", marked provisional"}, then ${month} is closed.`}
+      </p>
       <div className="balance-action-buttons">
-        {action.target.kind === "button" && (
-          <Button variant="primary" onClick={action.target.onSelect}>{action.target.label}</Button>
-        )}
-        <Button variant="secondary" onClick={onOpenBooks}>Open the books</Button>
+        <Button variant="primary" onClick={onOpenMonthlyClose}>
+          {stage === "questions" ? "Start" : `Read ${month}`}
+        </Button>
       </div>
     </section>
   );
@@ -294,7 +308,7 @@ function SettleUpCard({
   model: HomeViewModel;
   onOpenBooks: () => void;
 }) {
-  if (model.solo) return null;
+  if (model.solo || !model.showSettlement) return null;
   const transfers = [...model.s.transfers].sort((left, right) => right.amount - left.amount);
   const transfer = transfers[0];
   return (
@@ -343,12 +357,18 @@ function SettleUpCard({
 
 function BalanceContent({
   model,
+  phone,
+  onOpenPhone,
+  cash,
   onOpenBooks,
 }: {
   model: HomeViewModel;
+  phone?: Phone | null;
+  onOpenPhone?: () => void;
+  cash?: ComponentProps<typeof CashCard>;
   onOpenBooks: () => void;
 }) {
-  const { s, onOpenSettings, weeklyClose, onOpenWeeklyClose } = model;
+  const { s, onOpenSettings, completeness } = model;
   if (!s.incomeItems.length) {
     return (
       <section className="balance-onboarding">
@@ -367,58 +387,65 @@ function BalanceContent({
     );
   }
 
+  const phoneProps = (reader: Phone) => ({
+    phone: reader, money: model.money, hidden: Boolean(model.financialValuesHidden), onOpen: () => onOpenPhone?.(),
+  });
   return (
     <main className="balance-view">
+      {phone && onOpenPhone && <PhoneQuestion {...phoneProps(phone)} />}
+      <NextStepCard model={model} />
+      <Verdict model={model} />
+      {cash && <CashCard {...cash} />}
+      {phone && onOpenPhone && <PhoneCard {...phoneProps(phone)} />}
+      <SettleUpCard model={model} onOpenBooks={onOpenBooks} />
+      <Disclosure
+        title="How this adds up"
+        summary={`${monthName(s.month)} is ${completeness.complete ? "complete" : s.isCurrentMonth ? "still in progress" : "provisional"}`}
+      >
+        <div className="balance-main">
+          <BalanceInstrument
+            summary={s}
+            history={model.history}
+            money={model.money}
+            percent={model.percent}
+            financialValuesHidden={model.financialValuesHidden}
+          />
+          <AccountedForBar model={model} />
+        </div>
         <section className="home-panel" aria-label="Selected month completeness">
-          <span className="mz-eyebrow">{fullMonthLabel(s.month)} · {model.completeness.complete ? "complete" : "provisional"}</span>
-          <p className="mz-body-s">{monthCompletenessLabel(model.completeness)}</p>
-          {model.completeness.rows.length > 0 && (
-            <Disclosure title="Account coverage for this month" defaultOpen={!s.isCurrentMonth && !model.completeness.complete}>
-              <div className="coverage-list">
-                {model.completeness.rows.map((row) => (
-                  <div className="coverage-row" key={row.account.id} data-status={row.status}>
-                    <strong>{row.account.label}</strong>
-                    <span>{row.status === "manual" ? "Manual · does not block" : row.status === "covered"
-                      ? `Covered through ${readableDate(row.requiredThroughDate)}`
-                      : `Needs coverage through ${readableDate(row.requiredThroughDate)} · ${row.throughDate ? `confirmed through ${readableDate(row.throughDate)}` : "not confirmed"}`}</span>
-                  </div>
-                ))}
-              </div>
-            </Disclosure>
-          )}
-          {model.completeness.rows.some((row) => row.status === "manual") && (
-            <p className="mz-body-s">Manually tracked accounts do not block statement completeness.</p>
+          <span className="mz-eyebrow">{fullMonthLabel(s.month)} · {completeness.complete ? "complete" : "provisional"}</span>
+          <p className="mz-body-s">{monthCompletenessLabel(completeness)}</p>
+          {completeness.rows.length > 0 && (
+            <div className="coverage-list">
+              {completeness.rows.map((row) => (
+                <div className="coverage-row" key={row.account.id} data-status={row.status}>
+                  <strong>{row.account.label}</strong>
+                  <span>{row.status === "manual" ? "Manual · does not block" : row.status === "covered"
+                    ? `Covered through ${dayLabel(row.requiredThroughDate)}`
+                    : `Needs coverage through ${dayLabel(row.requiredThroughDate)} · ${row.throughDate ? `confirmed through ${dayLabel(row.throughDate)}` : "not confirmed"}`}</span>
+                </div>
+              ))}
+            </div>
           )}
         </section>
-      <div className="balance-main">
-        <Verdict model={model} />
-        <BalanceInstrument
-          summary={model.s}
-          history={model.history}
-          money={model.money}
-          percent={model.percent}
-          financialValuesHidden={model.financialValuesHidden}
-        />
-        <AccountedForBar model={model} />
-      </div>
-      {weeklyClose && onOpenWeeklyClose && (
-        <div className="balance-ritual-row">
-          <WeeklyRitualCard state={weeklyClose} onContinue={onOpenWeeklyClose} />
-        </div>
-      )}
-      <div className={`balance-action-row${model.solo ? " solo" : ""}`}>
-        <NextActionCard model={model} onOpenBooks={onOpenBooks} />
-        <SettleUpCard model={model} onOpenBooks={onOpenBooks} />
-      </div>
+      </Disclosure>
+      <button type="button" className="link-button balance-books-link" onClick={onOpenBooks}>Open the books</button>
     </main>
   );
 }
 
 export function BalanceView({
+  phone,
+  onOpenPhone,
+  cash,
   onOpenBooks,
   ...props
 }: HomeViewProps & {
+  /** Present only inside the Android app. */
+  phone?: Phone | null;
+  onOpenPhone?: () => void;
+  cash?: ComponentProps<typeof CashCard>;
   onOpenBooks: () => void;
 }) {
-  return <BalanceContent model={useHomeViewModel(props)} onOpenBooks={onOpenBooks} />;
+  return <BalanceContent model={useHomeViewModel(props)} phone={phone} onOpenPhone={onOpenPhone} cash={cash} onOpenBooks={onOpenBooks} />;
 }

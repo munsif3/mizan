@@ -1,6 +1,9 @@
+import { toISODate } from "../domain/dates";
+import type { StatementSection } from "../domain/statementEvidence";
 import type { Transaction } from "../domain/types";
 import { makeImportedTransaction } from "./importedTransaction";
 import { parseAmount } from "../domain/money";
+import type { ParsedStatement } from "./types";
 
 /**
  * NTB's savings/current-account statement builds its transaction tables at
@@ -70,6 +73,7 @@ function transactionSegments(html: string, resetVar: string): string[] {
 
 interface DepositAccountGroup {
   accounts: string[]; // one raw account-number/type label per account, in file order
+  currencies: string[]; // printed ISO currency per account, "" when the section does not say
   transactionBlocks: string[][]; // per-account list of transaction object-literal blocks
 }
 
@@ -95,6 +99,7 @@ function extractDepositGroup(html: string, prefix: "savings" | "current", listVa
   const accounts = accountBlocks.map(
     (block) => field(block, `${prefix}AccountNo`) || field(block, `${prefix}AccountType`),
   );
+  const currencies = accountBlocks.map((block) => field(block, `${prefix}Currency`).trim().toUpperCase());
   const segments = transactionSegments(html, resetVar);
   if (segments.length !== accounts.length) {
     throw new Error(
@@ -107,7 +112,13 @@ function extractDepositGroup(html: string, prefix: "savings" | "current", listVa
   // search for `${resetVar}.push(` specifically so that summary block isn't picked up
   // as a (bogus, unparseable) transaction block.
   const transactionBlocks = segments.map((segment) => pushedObjectBlocks(segment, `${resetVar}.push(`));
-  return { accounts, transactionBlocks };
+  return { accounts, currencies, transactionBlocks };
+}
+
+/** e.g. `var statementPeriod = "01-05-2026 to 31-05-2026";`, shared by every section in the file. */
+function statedPeriod(html: string): { start?: string; end?: string } {
+  const match = html.match(/statementPeriod\s*=\s*"(\d{1,2}-\d{1,2}-\d{4})\s*to\s*(\d{1,2}-\d{1,2}-\d{4})"/i);
+  return match ? { start: toISODate(match[1]), end: toISODate(match[2]) } : {};
 }
 
 function transactionFromBlock(block: string, prefix: "savings" | "current", accountLabel: string): Transaction | null {
@@ -147,14 +158,21 @@ function transactionFromBlock(block: string, prefix: "savings" | "current", acco
  * user's sample statement had an empty current-account section. If a future
  * statement with real current-account data fails to import, check the actual
  * field names in its decrypted HTML against this file's assumptions first.
+ *
+ * Every account section is returned with the statement's stated period and the
+ * section's own currency, including sections with no activity: an empty segment
+ * that lines up with its summary is a quiet month, whereas a missing one throws
+ * in `extractDepositGroup`.
  */
-export function parseDepositStatement(html: string, fallbackAccount: string): Transaction[] {
+export function parseDepositStatement(html: string, fallbackAccount: string): ParsedStatement {
   const groups: { prefix: "savings" | "current"; group: DepositAccountGroup; label: string }[] = [
     { prefix: "savings", group: extractDepositGroup(html, "savings", "savingsDataList", "stData"), label: "NTB Savings" },
     { prefix: "current", group: extractDepositGroup(html, "current", "currentDataList", "ctData"), label: "NTB Current" },
   ];
 
+  const period = statedPeriod(html);
   const transactions: Transaction[] = [];
+  const sections: StatementSection[] = [];
   for (const { prefix, group, label } of groups) {
     group.accounts.forEach((accountNo, index) => {
       const accountLabel = accountNo ? `${label} ${accountNo}` : fallbackAccount;
@@ -173,11 +191,13 @@ export function parseDepositStatement(html: string, fallbackAccount: string): Tr
         );
       }
       transactions.push(...parsed);
+      const currency = group.currencies[index] ?? "";
+      sections.push({ account: accountLabel, ...(accountNo ? period : {}), ...(currency ? { currency } : {}) });
     });
   }
 
-  if (!transactions.length) {
+  if (!transactions.length && !sections.some((section) => section.end)) {
     throw new Error("Decrypted the file, but found no savings/current-account transactions in a known format.");
   }
-  return transactions;
+  return { transactions, sections };
 }

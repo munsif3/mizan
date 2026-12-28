@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
+import { GoogleAuthProvider, onAuthStateChanged, signInWithCredential, signInWithPopup, signOut, type User } from "firebase/auth";
 import { firebaseConfigured, getFirebaseServices } from "../firebase/client";
+import { askPhone, onPhone, PhoneError } from "../platform/phone";
 
 export interface AuthUser {
   uid: string;
@@ -31,6 +32,12 @@ function toAuthUser(user: User): AuthUser {
 }
 
 export function authErrorMessage(error: unknown): string {
+  if (error instanceof PhoneError) {
+    if (error.reason === "cancelled") return "Google sign-in was closed before it completed.";
+    if (error.reason === "not-set-up") return "This copy of the Mizan app has not been set up for Google sign-in yet.";
+    if (error.reason === "no-account") return "This phone has no Google account yet. Add one in Android's settings, then try again.";
+    return "The phone could not sign in. Check that a Google account is added to it, then try again.";
+  }
   const code = typeof error === "object" && error && "code" in error ? String((error as { code?: unknown }).code) : "";
   if (code === "auth/popup-blocked") return "Google sign-in was blocked. Allow popups for this site and try again.";
   if (code === "auth/popup-closed-by-user") return "Google sign-in was closed before it completed.";
@@ -66,6 +73,12 @@ export function useAuthState(): AuthState {
 export async function signInWithGoogle(): Promise<void> {
   const services = getFirebaseServices();
   if (!services) throw new Error(UNCONFIGURED.error);
+  if (onPhone()) {
+    // Google blocks its sign-in page inside apps, so the phone's own account picker supplies the proof.
+    const idToken = String(await askPhone("signIn"));
+    await signInWithCredential(services.auth, GoogleAuthProvider.credential(idToken));
+    return;
+  }
   await signInWithPopup(services.auth, new GoogleAuthProvider());
 }
 

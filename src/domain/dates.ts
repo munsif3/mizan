@@ -37,6 +37,28 @@ export function monthLabel(month: string): string {
   return `${MONTH_NAMES[Number(rawMonth) - 1] ?? rawMonth} ${year}`;
 }
 
+function formatDay(date: string, options: Intl.DateTimeFormatOptions): string {
+  const parsed = Date.parse(`${date}T00:00:00Z`);
+  return Number.isFinite(parsed)
+    ? new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" }).format(new Date(parsed))
+    : date;
+}
+
+/** "2026-07" -> "July 2026" */
+export function fullMonthLabel(month: string): string {
+  return formatDay(`${month}-01`, { month: "long", year: "numeric" });
+}
+
+/** "2026-07" -> "July" */
+export function monthName(month: string): string {
+  return formatDay(`${month}-01`, { month: "long" });
+}
+
+/** "2026-07-14" -> "14 July" */
+export function dayLabel(date: string): string {
+  return formatDay(date, { day: "numeric", month: "long" });
+}
+
 /** Accepts "14/07/2026", "14-07-26", "2026-07-14"; returns ISO date or "". */
 export function toISODate(value: unknown): string {
   const text = String(value ?? "").trim();

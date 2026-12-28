@@ -160,7 +160,6 @@ describe("Firestore household loading", () => {
       categoryFilter: "food",
       beneficiaryFilter: "member:ana",
       payerFilter: "joint",
-      lastCheckInByHousehold: {},
       updatedAt: "2026-07-12T00:00:00.000Z",
     }));
 
@@ -180,7 +179,6 @@ describe("Firestore household loading", () => {
       lastMonth: "2026-07",
       categoryFilter: "food",
       ownerFilter: "ana",
-      lastCheckInByHousehold: {},
       updatedAt: "2026-07-12T00:00:00.000Z",
     }));
 
@@ -274,6 +272,25 @@ describe("Firestore household loading", () => {
 
     expect(events.slice(0, -1)).toEqual(["batch", "batch"]);
     expect(events.at(-1)).toBe("households/household-1/snapshotManifest/current");
+  });
+
+  it("copies settlements in batches small enough for the rules to look each one up", async () => {
+    const batches: string[][] = [];
+    firestore.writeBatch.mockImplementation(() => {
+      const paths: string[] = [];
+      batches.push(paths);
+      return { set: (ref: { path: string }) => { paths.push(ref.path); }, update: vi.fn(), delete: vi.fn(), commit: vi.fn().mockResolvedValue(undefined) };
+    });
+    const data = emptyData();
+    data.settlements = Array.from({ length: 20 }, (_, index) => ({
+      id: `settlement-${index}`, householdId: "household-1", month: "2026-07", fromMemberId: "a", toMemberId: "b",
+      amount: 10, settledAt: "2026-07-31T10:00:00.000Z", settledByUid: "user-2",
+    }));
+
+    await new FirestoreHouseholdRepository(db, "household-1", "user-1").save(data);
+
+    const copied = batches.map((paths) => paths.filter((path) => path.includes("/settlements/")).length).filter(Boolean);
+    expect(copied).toEqual([8, 8, 4]);
   });
 
   it("does not publish a manifest when a staged replacement batch fails", async () => {

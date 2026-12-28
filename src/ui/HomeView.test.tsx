@@ -108,6 +108,10 @@ function soloFixture(): AppData {
   return data;
 }
 
+async function openWorking(container: HTMLElement) {
+  await act(async () => container.querySelector<HTMLButtonElement>(".balance-view .disclosure-trigger")?.click());
+}
+
 describe("HomeView spending attribution", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
@@ -135,11 +139,9 @@ describe("HomeView spending attribution", () => {
         <BooksView
           summary={summary}
           money={() => "Hidden"}
-          lastCheckInAt=""
           onOpenSettings={() => {}}
           onOpenImport={() => {}}
           onReviewQueue={() => {}}
-          onCompleteCheckIn={() => {}}
           onConfirmIncome={() => {}}
           onOpenTransactions={onOpenTransactions}
           onBack={() => {}}
@@ -209,11 +211,9 @@ describe("HomeView spending attribution", () => {
         <BalanceView
           summary={summary}
           money={(value) => String(value)}
-          lastCheckInAt=""
           onOpenSettings={() => {}}
           onOpenImport={() => {}}
           onReviewQueue={() => {}}
-          onCompleteCheckIn={() => {}}
           onConfirmIncome={() => {}}
           onMarkSettled={onMarkSettled}
           onUndoLastSettlement={onUndoLastSettlement}
@@ -268,11 +268,9 @@ describe("HomeView spending attribution", () => {
         accounts={data.accounts}
         members={data.settings.members}
         money={() => "Hidden"}
-        lastCheckInAt=""
         onOpenSettings={onOpenSettings}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onOpenBooks={() => {}}
       />,
@@ -281,27 +279,15 @@ describe("HomeView spending attribution", () => {
     // The measured verdict stays visible and states the stale account boundary.
     expect(container.textContent).toContain("You've saved");
     expect(container.textContent).toContain("Measured, not projected");
-    expect(container.textContent).toContain("Update Sam Card");
-    const balanceReview = [...container.querySelectorAll("button")]
-      .find((button) => button.textContent?.trim() === "Review account");
-    await act(async () => balanceReview?.click());
-    expect(onOpenSettings).toHaveBeenCalledWith({
-      tab: "accounts",
-      section: "accounts",
-      itemId: "sam-card",
-    });
-
     await act(async () => root?.render(
       <BooksView
         summary={summary}
         accounts={data.accounts}
         members={data.settings.members}
         money={() => "Hidden"}
-        lastCheckInAt=""
         onOpenSettings={onOpenSettings}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onBack={() => {}}
       />,
@@ -310,13 +296,16 @@ describe("HomeView spending attribution", () => {
       .find((button) => button.textContent?.trim() === "Also waiting");
     await act(async () => waiting?.click());
 
-    // Balance owns rank 0; The Books starts with the next ranked action.
-    expect(container.textContent).not.toContain("Update Sam Card");
+    // Balance asks one thing; the ranked list, coverage first, lives here.
+    expect(container.textContent).toContain("Update Sam Card");
     expect(container.textContent).not.toContain("Bring transactions up to date");
     expect(container.textContent).toContain("new thing");
+    await act(async () => [...container!.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === "Review account")?.click());
+    expect(onOpenSettings).toHaveBeenCalledWith({ tab: "accounts", section: "accounts", itemId: "sam-card" });
   });
 
-  it("aggregates stale accounts and keeps forecast blockers ahead of the weekly check-in", async () => {
+  it("keeps the ranked backlog in The Books, with stale accounts gathered into one item", async () => {
     const data = fixture();
     // The backlog includes an at-risk forecast, which this fixture produces
     // early in the month. Keep that scenario independent of the test-run date.
@@ -337,37 +326,30 @@ describe("HomeView spending attribution", () => {
       accounts: data.accounts,
       members: data.settings.members,
       money: () => "Hidden",
-      lastCheckInAt: "",
       onOpenSettings: () => {},
       onOpenImport: () => {},
       onReviewQueue: () => {},
-      onCompleteCheckIn: () => {},
       onConfirmIncome: () => {},
     };
 
-    await act(async () => root?.render(
-      <BalanceView {...sharedProps} onOpenBooks={() => {}} />,
-    ));
-
-    const coverageCards = container.querySelectorAll('[data-action-family="account_coverage"]');
-    expect(coverageCards).toHaveLength(1);
-    expect(coverageCards[0]?.getAttribute("data-action-count")).toBe("2");
-    expect(coverageCards[0]?.textContent).toContain("Update 2 accounts");
-    expect(container.textContent).not.toContain("Update Alex Card");
-    expect(container.textContent).not.toContain("Update Sam Card");
+    await act(async () => root?.render(<BalanceView {...sharedProps} onOpenBooks={() => {}} />));
+    expect(container.querySelectorAll("[data-action-family]")).toHaveLength(0);
 
     await act(async () => root?.render(<BooksView {...sharedProps} onBack={() => {}} />));
     const waiting = [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find((button) => button.textContent?.trim() === "Also waiting");
     await act(async () => waiting?.click());
 
-    expect(container.querySelectorAll('[data-action-family="account_coverage"]')).toHaveLength(0);
+    const coverage = container.querySelectorAll('[data-action-family="account_coverage"]');
+    expect(coverage).toHaveLength(1);
+    expect(coverage[0]?.getAttribute("data-action-count")).toBe("2");
+    expect(coverage[0]?.textContent).toContain("Update 2 accounts");
 
     const defaultTasks = [...container.querySelectorAll<HTMLElement>("[data-action-family]")];
     expect(defaultTasks).toHaveLength(3);
     expect(defaultTasks.map((item) => item.dataset.actionFamily)).toEqual([
+      "account_coverage",
       "classification",
-      "weekly_check_in",
       "settlement",
     ]);
     expect(container.querySelectorAll('.attention-card[data-action-rank="primary"]')).toHaveLength(0);
@@ -415,11 +397,9 @@ describe("HomeView spending attribution", () => {
       <BooksView
         summary={summary}
         money={(value) => `LKR ${value}`}
-        lastCheckInAt=""
         onOpenSettings={() => {}}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onOpenTransactions={onOpenTransactions}
         efficiency={efficiency}
@@ -464,11 +444,9 @@ describe("HomeView spending attribution", () => {
     const sharedProps = {
       summary,
       money: () => "Hidden",
-      lastCheckInAt: "",
       onOpenSettings: () => {},
       onOpenImport: () => {},
       onReviewQueue: () => {},
-      onCompleteCheckIn: () => {},
       onConfirmIncome: () => {},
       efficiency,
       onReviewEfficiency: () => {},
@@ -522,11 +500,9 @@ describe("HomeView spending attribution", () => {
       <BooksView
         summary={computeMonthSummary(data, "2026-07", new Date(2026, 6, 15))}
         money={() => "Hidden"}
-        lastCheckInAt=""
         onOpenSettings={onOpenSettings}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onBack={() => {}}
       />,
@@ -556,11 +532,9 @@ describe("HomeView spending attribution", () => {
         <BalanceView
           summary={summary}
           money={() => "Hidden"}
-          lastCheckInAt=""
           onOpenSettings={() => {}}
           onOpenImport={() => {}}
           onReviewQueue={() => {}}
-          onCompleteCheckIn={() => {}}
           onConfirmIncome={() => {}}
           onOpenBooks={() => {}}
         />,
@@ -576,11 +550,9 @@ describe("HomeView spending attribution", () => {
       <BooksView
         summary={summary}
         money={() => "Hidden"}
-        lastCheckInAt=""
         onOpenSettings={() => {}}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onBack={() => {}}
       />,
@@ -606,11 +578,9 @@ describe("HomeView spending attribution", () => {
     const props = {
       summary,
       money: () => "Hidden",
-      lastCheckInAt: "",
       onOpenSettings: () => {},
       onOpenImport: () => {},
       onReviewQueue: () => {},
-      onCompleteCheckIn: () => {},
       onConfirmIncome: () => {},
     };
     container = document.createElement("div");
@@ -642,17 +612,17 @@ describe("HomeView spending attribution", () => {
       <BalanceView
         summary={summary}
         money={(value) => `LKR ${value}`}
-        lastCheckInAt=""
         onOpenSettings={() => {}}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onOpenBooks={() => {}}
       />,
     ));
 
     expect(container.textContent).toContain("July 2026 hasn't been measured yet.");
+    expect(container.querySelector(".accounted-bar")).toBeNull();
+    await openWorking(container);
     expect(container.querySelector(".accounted-bar.entirely-unmeasured")).not.toBeNull();
     expect(container.querySelector(".accounted-segment.unmeasured.full")).not.toBeNull();
     expect(container.querySelector(".accounted-segment.spent")).toBeNull();
@@ -671,11 +641,9 @@ describe("HomeView spending attribution", () => {
       <BalanceView
         summary={computeMonthSummary(data, "2026-07", new Date(2026, 6, 15))}
         money={(value) => `LKR ${value}`}
-        lastCheckInAt=""
         onOpenSettings={onOpenSettings}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onOpenBooks={() => {}}
       />,
@@ -740,11 +708,13 @@ describe("HomeView spending attribution", () => {
     const props = {
       summary: computeMonthSummary(data, "2026-09", today), today,
       accounts: data.accounts, members: data.settings.members,
-      money: (value: number) => `LKR ${value}`, lastCheckInAt: "",
+      money: (value: number) => `LKR ${value}`,
       onOpenSettings: () => {}, onOpenImport: () => {}, onReviewQueue: () => {},
-      onCompleteCheckIn: () => {}, onConfirmIncome: () => {}, onOpenBooks: () => {},
+      onConfirmIncome: () => {}, onOpenBooks: () => {},
     };
     await act(async () => root?.render(<BalanceView {...props} />));
+    expect(container.textContent).not.toContain("waiting for Sam Card");
+    await openWorking(container);
     expect(container.textContent).toContain("waiting for Sam Card (expected ~9 Oct)");
     expect(container.textContent).toContain("Provisional totals");
     const amount = container.querySelector(".balance-saved-value")?.textContent;
@@ -783,15 +753,15 @@ describe("HomeView spending attribution", () => {
         money={() => "••••"}
         percent={() => "••••"}
         financialValuesHidden
-        lastCheckInAt=""
         onOpenSettings={() => {}}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onOpenBooks={() => {}}
       />,
     ));
+
+    await openWorking(container);
 
     expect(container.innerHTML).not.toContain("600000");
     expect(container.querySelectorAll('[aria-label="Financial value hidden"]').length).toBeGreaterThanOrEqual(4);

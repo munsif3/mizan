@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  closingDayForAccount,
   computeAccountCoverage,
+  confirmAccountCoverage,
   coverageLabel,
   inferStatementDay,
   importedAccountCoverageCandidates,
@@ -303,6 +305,28 @@ describe("selected-month completeness", () => {
     expect(monthCompleteness([card], members, "2025-12", new Date(2026, 0, 3)).rows[0]?.expectedDate).toBe("2026-01-09");
     const end = { ...card, cadence: { period: "monthly" as const, dueDay: 31 } };
     expect(monthCompleteness([end], members, "2024-02", new Date(2024, 2, 3)).rows[0]?.expectedDate).toBe("2024-03-05");
+  });
+
+  it("expects a month-end statement right after month end, not a cycle later", () => {
+    const base = account("savings", "alex");
+    const confirmed = ["2026-06-30", "2026-07-31", "2026-08-31"].reduce((item, throughDate) =>
+      confirmAccountCoverage(item, throughDate, { confirmedAt: `${throughDate}T12:00:00.000Z`, confirmedByUid: "u1", source: "statement" }), base);
+    expect(closingDayForAccount(confirmed)).toBe(31);
+    expect(monthCompleteness([confirmed], members, month, today).rows[0]).toMatchObject({ status: "waiting", expectedDate: "2026-10-05" });
+    expect(closingDayForAccount({ ...confirmed, statementDay: 12, statementDaySource: "manual" })).toBe(12);
+  });
+
+  it("expects the next month on time after \"Nothing new\" or bank texts covered a short month", () => {
+    const audit = { confirmedAt: "2026-10-01T12:00:00.000Z", confirmedByUid: "u1", source: "manual" as const };
+    const fresh = confirmAccountCoverage(account("savings", "alex"), "2026-09-30", audit);
+    // Reading saved data back lists the covered date among the confirmed edges.
+    const reloaded = { ...fresh, coverage: { ...fresh.coverage!, confirmedDates: ["2026-09-30"] } };
+    for (const item of [fresh, reloaded]) {
+      expect(monthCompleteness([item], members, "2026-10", today).rows[0]).toMatchObject({ status: "waiting", expectedDate: "2026-11-05" });
+    }
+    // One vouched month end does not outvote the day the statements themselves print.
+    const card = ["2026-07-20", "2026-08-20"].reduce((item, through) => confirmAccountCoverage(item, through, { ...audit, source: "statement" }), account("card", "alex"));
+    expect(closingDayForAccount(confirmAccountCoverage(card, "2026-09-30", audit))).toBe(20);
   });
 
   it("uses a weekly cycle capable of covering the month end", () => {

@@ -93,6 +93,10 @@ export function applyRules(
     else delete next.counterpartyId;
     if (rule.kind === "investment_transfer" && rule.holdingId) next.holdingId = rule.holdingId;
     else delete next.holdingId;
+    if (txn.pocketAmount) {
+      // Part of this withdrawal became cash in hand. A rule may name the rest, never undo that part.
+      next = { ...next, kind: txn.kind, holdingId: txn.holdingId, investmentAmount: txn.investmentAmount };
+    }
     if (
       next.category === txn.category
       && beneficiaryEquals(next.beneficiary, txn.beneficiary)

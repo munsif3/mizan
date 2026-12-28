@@ -11,6 +11,7 @@ interface PositionedTextItem {
 }
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import { assertPdfPageCount, assertStatementFiles } from "../security/resourceLimits";
+import { StatementPasswordError } from "./types";
 
 // Only point at the bundled worker when a real Worker is available (the browser
 // build/runtime). Under Vitest/jsdom there is no Worker, and pdf.js's own
@@ -71,10 +72,13 @@ export async function withPdf<T>(
 
   const loadingTask = getDocument({ data, password: password || undefined });
   // Fail fast instead of pdf.js's default of prompting again for another password.
+  // The reason is kept here because pdf.js may surface its own error type instead.
+  let passwordProblem = "";
   loadingTask.onPassword = (_callback: (password: string) => void, reason: number) => {
-    throw reason === PasswordResponses.INCORRECT_PASSWORD
-      ? new Error("Incorrect password.")
-      : new Error("This PDF is password protected.");
+    passwordProblem = reason === PasswordResponses.INCORRECT_PASSWORD
+      ? "Incorrect password."
+      : "This PDF is password protected.";
+    throw new Error(passwordProblem);
   };
 
   let doc: PDFDocumentProxy;
@@ -83,6 +87,7 @@ export async function withPdf<T>(
     assertPdfPageCount(doc.numPages);
   } catch (error) {
     await destroyLoadingTask(loadingTask);
+    if (passwordProblem) throw new StatementPasswordError(`Could not open PDF: ${passwordProblem}`);
     throw new Error(`Could not open PDF: ${errorMessage(error)}`);
   }
 

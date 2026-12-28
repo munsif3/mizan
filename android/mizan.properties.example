@@ -1,0 +1,13 @@
+# Copy to mizan.properties, which Git ignores.
+
+# The published Mizan this app opens. Nothing else can load inside the app.
+origin=https://your-project.web.app
+
+# Firebase console > Authentication > Sign-in method > Google > Web SDK configuration > Web client ID.
+webClientId=
+
+# Optional release signing. Without it the release build is signed with this computer's debug key.
+# storeFile=C:/path/outside/the/repository/mizan.jks
+# storePassword=
+# keyAlias=
+# keyPassword=

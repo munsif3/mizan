@@ -45,7 +45,7 @@ describe("parseDepositStatement", () => {
       ${oneSavingsAccount("100000000002", row("09-06-2026", "ISLIPS 1234567", 0, 54321.09))}
     </script></html>`;
 
-    const txns = parseDepositStatement(html, "fallback");
+    const { transactions: txns } = parseDepositStatement(html, "fallback");
     expect(txns).toHaveLength(3);
     expect(txns.every((t) => t.beneficiary.type === "unassigned")).toBe(true);
 
@@ -77,7 +77,7 @@ describe("parseDepositStatement", () => {
       )}
     </script></html>`;
 
-    expect(parseDepositStatement(html, "fallback")[0]).toMatchObject({
+    expect(parseDepositStatement(html, "fallback").transactions[0]).toMatchObject({
       amount: 630800,
       direction: "credit",
       description: "FUND TRANSFER USD 1900 @332",
@@ -97,7 +97,7 @@ describe("parseDepositStatement", () => {
       ${oneSavingsAccount("111111", "")}
       ${oneSavingsAccount("222222", row("01-06-2026", "ONLY TXN", 500, 0))}
     </script></html>`;
-    const txns = parseDepositStatement(html, "fallback");
+    const { transactions: txns } = parseDepositStatement(html, "fallback");
     expect(txns).toHaveLength(1);
     expect(txns[0]!.account).toContain("222222");
   });
@@ -124,7 +124,7 @@ describe("parseDepositStatement", () => {
         });`,
       )}
     </script></html>`;
-    const txns = parseDepositStatement(html, "fallback");
+    const { transactions: txns } = parseDepositStatement(html, "fallback");
     expect(txns).toHaveLength(2);
     expect(txns.find((t) => t.date === "2026-06-01")!.description).toBe("REF {12345} CLOSED");
     expect(txns.find((t) => t.date === "2026-06-02")!.description).toBe('TFR TO "JOINT A/C"');
@@ -158,5 +158,31 @@ describe("parseDepositStatement", () => {
       savingsDataList.push({ savingsAccountNo: "222222" });
     </script></html>`;
     expect(() => parseDepositStatement(html, "fallback")).toThrow(/can't reliably match transactions/i);
+  });
+
+  it("returns every section with its stated period and currency, including a quiet one", () => {
+    const html = `<html><script>
+      var statementPeriod = "01-02-2031 to 28-02-2031";
+      var savingsDataList = [];
+      var currentDataList = [];
+      ${oneSavingsAccount("300000000001", row("01-03-2031", "POSTED LATE", 25, 0))}
+      ${oneSavingsAccount("300000000002", "").replace('"LKR"', '"USD"')}
+    </script></html>`;
+    const { transactions, sections } = parseDepositStatement(html, "fallback");
+    expect(transactions.map((txn) => txn.date)).toEqual(["2031-03-01"]);
+    expect(sections).toEqual([
+      { account: "NTB Savings 300000000001", start: "2031-02-01", end: "2031-02-28", currency: "LKR" },
+      { account: "NTB Savings 300000000002", start: "2031-02-01", end: "2031-02-28", currency: "USD" },
+    ]);
+  });
+
+  it("does not turn an impossible period into evidence", () => {
+    const html = `<html><script>
+      var statementPeriod = "01-02-2031 to 31-02-2031";
+      var savingsDataList = [];
+      var currentDataList = [];
+      ${oneSavingsAccount("300000000001", "")}
+    </script></html>`;
+    expect(() => parseDepositStatement(html, "fallback")).toThrow(/found no savings/i);
   });
 });

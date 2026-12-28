@@ -2,10 +2,10 @@ import { useEffect, useMemo } from "react";
 import { transactionDisplayCurrency } from "../domain/accounts";
 import { computeAccountCoverage, monthCompleteness } from "../domain/accountCoverage";
 import { detectSharedContributionCandidates } from "../domain/contributions";
-import { isoDateOf } from "../domain/dates";
+import { addMonths, isoDateOf } from "../domain/dates";
 import { computeEfficiencySnapshot } from "../domain/efficiency";
 import { detectIncomeCandidates } from "../domain/incomeMatch";
-import { formatMoney } from "../domain/money";
+import { formatExactMoney, formatMoney } from "../domain/money";
 import {
   computeHistory,
   computeMonthSummary,
@@ -39,7 +39,11 @@ export function useAppDerivedState({
   const historyMonths = useMemo(() => monthsWithData(data, today), [data, todayKey]);
   const navigationMonths = useMemo(() => selectableMonths(data, today), [data, todayKey]);
   const monthRangeReady = bootstrapPhase === "ready";
-  const currentMonth = month && (!monthRangeReady || navigationMonths.includes(month)) ? month : todayMonth;
+  // Statements arrive after a month ends, so an untouched current month has
+  // nothing to show. Open on the last finished one when it has activity.
+  const lastMonth = addMonths(todayMonth, -1);
+  const landingMonth = !historyMonths.includes(todayMonth) && historyMonths.includes(lastMonth) ? lastMonth : todayMonth;
+  const currentMonth = month && (!monthRangeReady || navigationMonths.includes(month)) ? month : landingMonth;
 
   useEffect(() => {
     if (monthRangeReady && month && month !== currentMonth) setMonth(currentMonth);
@@ -113,6 +117,9 @@ export function useAppDerivedState({
   const currencyMoney = (value: number, currency: string) => privacy
     ? PRIVATE_FINANCIAL_VALUE
     : formatMoney(value, { currency, locale: data.settings.locale });
+  const exactMoney = (value: number, currency: string) => privacy
+    ? PRIVATE_FINANCIAL_VALUE
+    : formatExactMoney(value, { currency, locale: data.settings.locale });
   const transactionMoney = (transaction: Transaction, value: number) => privacy
     ? PRIVATE_FINANCIAL_VALUE
     : formatMoney(value, {
@@ -139,6 +146,7 @@ export function useAppDerivedState({
     incomeLinkedIds,
     money,
     currencyMoney,
+    exactMoney,
     transactionMoney,
     percent,
   };

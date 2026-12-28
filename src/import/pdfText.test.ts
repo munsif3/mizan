@@ -1,7 +1,9 @@
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { describe, expect, it } from "vitest";
-import { extractLines } from "./pdfText";
+import { lockedPdf } from "../../tests/fixtures/statements";
+import { extractLines, withPdf } from "./pdfText";
+import { StatementPasswordError } from "./types";
 
 async function buildPdf(): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -35,5 +37,29 @@ describe("extractLines", () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]!.cells).toEqual(["Date", "Description", "Amount"]);
     expect(lines[1]!.cells).toEqual(["02/07/2026", "KEELLS SUPER", "12,450.00"]);
+  });
+});
+
+describe("withPdf", () => {
+  const texts = [{ x: 20, y: 700, text: "Opened" }];
+  function lockedFile(): File {
+    const data = Uint8Array.from(lockedPdf("sample-pass", texts)).buffer;
+    const file = new File([data], "locked.pdf", { type: "application/pdf" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => data.slice(0) });
+    return file;
+  }
+
+  it("opens with the right password and calls a wrong or missing one a password problem", async () => {
+    await expect(withPdf(lockedFile(), "sample-pass", extractLines)).resolves.toMatchObject([{ cells: ["Opened"] }]);
+    await expect(withPdf(lockedFile(), "other", extractLines)).rejects.toBeInstanceOf(StatementPasswordError);
+    await expect(withPdf(lockedFile(), "", extractLines)).rejects.toThrow(/password protected/i);
+  });
+
+  it("does not blame the password for a broken file", async () => {
+    const broken = new File(["not a pdf"], "broken.pdf");
+    Object.defineProperty(broken, "arrayBuffer", { value: async () => new TextEncoder().encode("not a pdf").buffer });
+    const failure = await withPdf(broken, "x", extractLines).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(StatementPasswordError);
   });
 });

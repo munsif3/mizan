@@ -1,10 +1,11 @@
 import { Check, Upload } from "lucide-react";
-import { computeAccountCoverage, monthCompleteness, statementDayForAccount, type AccountCoverageRow } from "../domain/accountCoverage";
-import { isoDateOf } from "../domain/dates";
-import type { MonthSummary, Transfer } from "../domain/summary";
+import { closingDayForAccount, computeAccountCoverage, monthCompleteness, type AccountCoverageRow } from "../domain/accountCoverage";
+import { dayInMonth, isoDateOf, monthName } from "../domain/dates";
+import type { TextFill } from "../domain/phoneTexts";
+import type { MonthSummary } from "../domain/summary";
 import type { Account, Member, Transaction } from "../domain/types";
 import type { AccountCoverageConfirmation } from "./AccountCoverageConfirm";
-import { Button, MoneyValue } from "./bits";
+import { Button } from "./bits";
 
 function dateLabel(date: string): string {
   const [year, month, day] = date.split("-").map(Number);
@@ -14,11 +15,6 @@ function dateLabel(date: string): string {
     month: "long",
     timeZone: "UTC",
   }).format(new Date(Date.UTC(year, month - 1, day)));
-}
-
-function monthLabel(date: Date): string {
-  return new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" })
-    .format(new Date(Date.UTC(date.getFullYear(), date.getMonth(), 1)));
 }
 
 function ordinal(day: number): string {
@@ -56,10 +52,12 @@ function accountSubline(
 ): string {
   if (row.account.cadence?.period === "manual") return "Manually tracked · does not block statement completeness";
   const count = accountTransactions(row.account, transactions).length;
-  const statementDay = statementDayForAccount(row.account);
+  const closingDay = closingDayForAccount(row.account);
   if (row.status !== "current") {
     const readTo = row.throughDate ? `Read to ${dateLabel(row.throughDate)}` : "Not confirmed yet";
-    const usual = statementDay ? `statement usually closes the ${ordinal(statementDay)}` : "statement closing day unknown";
+    const usual = !closingDay ? "statement closing day unknown"
+      : closingDay > 28 ? "statement usually closes at month end"
+        : `statement usually closes the ${ordinal(closingDay)}`;
     return `${readTo} · ${usual}`;
   }
   const addedDays = daysSince(row.account.coverage?.confirmedAt, today);
@@ -74,6 +72,9 @@ function CoverageRow({
   members,
   transactions,
   today,
+  nothingNewThrough,
+  textCount,
+  onUseTexts,
   onOpenImport,
   onConfirmCoverage,
 }: {
@@ -81,6 +82,11 @@ function CoverageRow({
   members: Member[];
   transactions: Transaction[];
   today: Date;
+  /** The last day "Nothing new" vouches for. */
+  nothingNewThrough: string;
+  /** Movements this account's own bank texts would add, when nothing else can cover it. */
+  textCount: number;
+  onUseTexts: () => void;
   onOpenImport: (accountId: string) => void;
   onConfirmCoverage: (confirmations: AccountCoverageConfirmation[], source?: "statement" | "manual") => void;
 }) {
@@ -105,14 +111,20 @@ function CoverageRow({
       </div>
       {behind ? (
         <div className="catch-up-account-actions">
-          <Button variant="primary" onClick={() => onOpenImport(row.account.id)}>
-            <Upload size={15} aria-hidden="true" />
-            Add it
-          </Button>
+          {textCount > 0 ? (
+            <Button variant="primary" onClick={onUseTexts}>
+              Use its bank texts
+            </Button>
+          ) : (
+            <Button variant="primary" onClick={() => onOpenImport(row.account.id)}>
+              <Upload size={15} aria-hidden="true" />
+              Add it
+            </Button>
+          )}
           <Button
             variant="secondary"
             onClick={() => onConfirmCoverage([
-              { accountId: row.account.id, throughDate: isoDateOf(today) },
+              { accountId: row.account.id, throughDate: nothingNewThrough },
             ], "manual")}
           >
             Nothing new
@@ -125,54 +137,14 @@ function CoverageRow({
   );
 }
 
-function PredictionCard({
-  summary,
-  transactionCount,
-  money,
-  financialValuesHidden,
-}: {
-  summary: MonthSummary;
-  transactionCount: number;
-  money: (value: number) => string;
-  financialValuesHidden: boolean;
-}) {
-  const merchantCount = summary.reviewQueueCount;
-  const transfer: Transfer | undefined = summary.transfers[0];
-  return (
-    <section className="catch-up-prediction-card">
-      <span className="mz-eyebrow">When this one lands</span>
-      <div className="catch-up-predictions">
-        <div><i aria-hidden="true" /><span>The hollow segment on Balance closes and the save rate stops carrying an asterisk.</span></div>
-        <div>
-          <i aria-hidden="true" />
-          <span>
-            Roughly <strong>{merchantCount} new merchant{merchantCount === 1 ? "" : "s"}</strong> will need naming
-            {merchantCount > 0 ? ` — about ${merchantCount * 5} seconds` : ""}.
-          </span>
-        </div>
-        <div><i aria-hidden="true" /><span>Duplicates against the {transactionCount.toLocaleString("en")} rows you already have are dropped automatically.</span></div>
-        {transfer && (
-          <div className="catch-up-danger-prediction">
-            <i aria-hidden="true" />
-            <span>
-              Settlement may move. {transfer.fromName} currently owes {transfer.toName}{" "}
-              <strong><MoneyValue formatted={money(transfer.amount)} hidden={financialValuesHidden} /></strong> — don&apos;t settle until this is in.
-            </span>
-          </div>
-        )}
-      </div>
-    </section>
-  );
-}
-
 export function CatchUpView({
   accounts,
   members,
   transactions,
   summary,
-  money,
-  financialValuesHidden = false,
   today = new Date(),
+  textFills = [],
+  onUseTexts,
   onOpenImport,
   onConfirmCoverage,
 }: {
@@ -180,9 +152,10 @@ export function CatchUpView({
   members: Member[];
   transactions: Transaction[];
   summary: MonthSummary;
-  money: (value: number) => string;
-  financialValuesHidden?: boolean;
   today?: Date;
+  /** What this phone's bank texts can add for this month. Empty in a browser. */
+  textFills?: TextFill[];
+  onUseTexts?: (fill: TextFill) => void;
   onOpenImport: (accountId?: string) => void;
   onConfirmCoverage: (confirmations: AccountCoverageConfirmation[], source?: "statement" | "manual") => void;
 }) {
@@ -194,22 +167,25 @@ export function CatchUpView({
       status: row.status === "covered" || row.status === "manual" ? "current"
         : row.status === "missing" ? "missing" : "stale",
     }));
+  // Closing March says nothing about April, so a finished month vouches only for itself.
+  const nothingNewThrough = summary.isCurrentMonth ? isoDateOf(today) : dayInMonth(summary.month, 31);
   const currentCount = rows.filter((row) => row.status === "current").length;
   const behindCount = rows.length - currentCount;
-  const month = monthLabel(new Date(`${summary.month}-01T12:00:00`));
+  const month = monthName(summary.month);
   const hollowLabel = behindCount === 0
     ? "all boxes closed"
     : `${behindCount} hollow box${behindCount === 1 ? "" : "es"} left to close`;
 
   return (
-    <main className="catch-up-view">
+    <div className="catch-up-view">
       <header className="catch-up-header">
         <div className="catch-up-header-copy">
-          <span className="mz-eyebrow">Catch up · step 1 of the weekly close</span>
+          <span className="mz-eyebrow">Catch up</span>
           <h1 className="mz-display-l">
-            {currentCount} of your {rows.length} account{rows.length === 1 ? "" : "s"} have no coverage blockers for {month}.
+            {behindCount === 0
+              ? `Every account is in for ${month}.`
+              : `${behindCount} account${behindCount === 1 ? " is" : "s are"} missing for ${month}.`}
           </h1>
-          <p className="mz-body">Confirmed coverage shows what has been checked. Expected availability is approximate: the statement closing day plus five days to fetch it.</p>
         </div>
         <div className="catch-up-progress" aria-label={`${currentCount} of ${rows.length} accounts current`}>
           <div className="catch-up-progress-boxes">
@@ -219,44 +195,39 @@ export function CatchUpView({
         </div>
       </header>
 
-      <div className="catch-up-layout">
-        <div className="catch-up-account-list">
-          {rows.map((row) => (
-            <CoverageRow
-              key={row.account.id}
-              row={row}
-              members={members}
-              transactions={transactions}
-              today={today}
-              onOpenImport={(accountId) => onOpenImport(accountId)}
-              onConfirmCoverage={onConfirmCoverage}
-            />
-          ))}
-          <button
-            type="button"
-            className="catch-up-dropzone"
-            onClick={() => onOpenImport()}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => {
-              event.preventDefault();
-              onOpenImport();
+      <div className="catch-up-account-list">
+        {rows.map((row) => (
+          <CoverageRow
+            key={row.account.id}
+            row={row}
+            members={members}
+            transactions={transactions}
+            today={today}
+            nothingNewThrough={nothingNewThrough}
+            textCount={textFills.find((fill) => fill.account.id === row.account.id)?.rows.length ?? 0}
+            onUseTexts={() => {
+              const fill = textFills.find((item) => item.account.id === row.account.id);
+              if (fill) onUseTexts?.(fill);
             }}
-          >
-            <Upload size={26} strokeWidth={1.7} aria-hidden="true" />
-            <strong>Drop any statement here</strong>
-            <span>PDF, CSV, or the encrypted files your banks send. Decryption happens on this device — Mizan never uploads the file or the password.</span>
-          </button>
-        </div>
-
-        <div className="catch-up-side-column">
-          <PredictionCard
-            summary={summary}
-            transactionCount={transactions.length}
-            money={money}
-            financialValuesHidden={financialValuesHidden}
+            onOpenImport={(accountId) => onOpenImport(accountId)}
+            onConfirmCoverage={onConfirmCoverage}
           />
-        </div>
+        ))}
+        <button
+          type="button"
+          className="catch-up-dropzone"
+          onClick={() => onOpenImport()}
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => {
+            event.preventDefault();
+            onOpenImport();
+          }}
+        >
+          <Upload size={26} strokeWidth={1.7} aria-hidden="true" />
+          <strong>Drop any statement here</strong>
+          <span>PDF, CSV, or the encrypted files your banks send. Decryption happens on this device — Mizan never uploads the file or the password.</span>
+        </button>
       </div>
-    </main>
+    </div>
   );
 }

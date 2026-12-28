@@ -18,9 +18,9 @@ import {
   type WriteBatch,
 } from "firebase/firestore";
 import type { AuthUser } from "../auth/authStore";
-import type { Account, AppData, AssetHolding, Counterparty, CustomCategory, EfficiencyPlan, FixedCost, IncomeReceipt, Member, SharedContribution, Settlement, Transaction, WeeklyClose } from "../domain/types";
+import type { Account, AppData, AssetHolding, Counterparty, CustomCategory, EfficiencyPlan, FixedCost, IncomeReceipt, Member, SharedContribution, Settlement, Transaction, MonthlyClose } from "../domain/types";
 import type { DataRepository, RepositorySubscriptionOptions } from "../storage/repository";
-import { normalizeWeeklyClose } from "../domain/weeklyClose";
+import { normalizeMonthlyClose } from "../domain/monthlyClose";
 import {
   appDataToCloudCollections,
   cloudCollectionsToAppData,
@@ -48,6 +48,8 @@ const SNAPSHOT_MANIFEST_DOC = "current";
 const PROFILE_DOC = "current";
 const ORDER_FIELD = "__order";
 const BATCH_LIMIT = 450;
+// firestore.rules looks up each copied settlement, and Firebase allows 20 lookups per batch.
+const SETTLEMENT_BATCH_LIMIT = 8;
 
 /** The per-revision snapshot subcollections, used when pruning a revision. */
 const SNAPSHOT_DATA_COLLECTIONS = [
@@ -112,8 +114,8 @@ function snapshotsRootCollection(db: Firestore, householdId: string) {
   return collection(db, "households", householdId, "snapshots");
 }
 
-function weeklyClosesCollection(db: Firestore, householdId: string) {
-  return collection(db, "households", householdId, "weeklyCloses");
+function monthlyClosesCollection(db: Firestore, householdId: string) {
+  return collection(db, "households", householdId, "monthlyCloses");
 }
 
 function makeRevision(): string {
@@ -174,21 +176,12 @@ function emptyProfile(): UserProfile {
     categoryFilter: "all",
     beneficiaryFilter: "all",
     payerFilter: "all",
-    lastCheckInByHousehold: {},
     updatedAt: "",
   };
 }
 
 function coerceProfile(value: unknown): UserProfile {
   const raw = (value && typeof value === "object" ? value : {}) as Partial<UserProfile>;
-  const checkIns =
-    raw.lastCheckInByHousehold && typeof raw.lastCheckInByHousehold === "object"
-      ? Object.fromEntries(
-          Object.entries(raw.lastCheckInByHousehold).filter(
-            ([householdId, checkedAt]) => householdId && typeof checkedAt === "string" && Number.isFinite(Date.parse(checkedAt)),
-          ),
-        )
-      : {};
   return {
     activeHouseholdId: typeof raw.activeHouseholdId === "string" ? raw.activeHouseholdId : "",
     privacy: raw.privacy === true,
@@ -201,15 +194,14 @@ function coerceProfile(value: unknown): UserProfile {
     // dimensions unfiltered when the new fields are absent.
     beneficiaryFilter: typeof raw.beneficiaryFilter === "string" ? raw.beneficiaryFilter : "all",
     payerFilter: typeof raw.payerFilter === "string" ? raw.payerFilter : "all",
-    lastCheckInByHousehold: checkIns,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
   };
 }
 
-async function commitJobs(db: Firestore, jobs: BatchJob[]): Promise<void> {
-  for (let index = 0; index < jobs.length; index += BATCH_LIMIT) {
+async function commitJobs(db: Firestore, jobs: BatchJob[], limit = BATCH_LIMIT): Promise<void> {
+  for (let index = 0; index < jobs.length; index += limit) {
     const batch = writeBatch(db);
-    for (const job of jobs.slice(index, index + BATCH_LIMIT)) job(batch);
+    for (const job of jobs.slice(index, index + limit)) job(batch);
     await batch.commit();
   }
 }
@@ -483,21 +475,21 @@ export class FirestoreHouseholdRepository implements DataRepository {
     private readonly uid: string,
   ) {}
 
-  async loadWeeklyCloses(): Promise<WeeklyClose[]> {
+  async loadMonthlyCloses(): Promise<MonthlyClose[]> {
     const snapshot = await getDocs(query(
-      weeklyClosesCollection(this.db, this.householdId),
+      monthlyClosesCollection(this.db, this.householdId),
       where("uid", "==", this.uid),
     ));
     return snapshot.docs
-      .map((item) => normalizeWeeklyClose(item.data(), item.id))
-      .filter((record): record is WeeklyClose => record !== null);
+      .map((item) => normalizeMonthlyClose(item.data(), item.id))
+      .filter((record): record is MonthlyClose => record !== null);
   }
 
-  async saveWeeklyClose(record: WeeklyClose): Promise<void> {
+  async saveMonthlyClose(record: MonthlyClose): Promise<void> {
     if (record.householdId !== this.householdId || record.uid !== this.uid) {
-      throw new Error("That weekly close does not belong to the active household user.");
+      throw new Error("That monthly close does not belong to the active household user.");
     }
-    await setDoc(doc(weeklyClosesCollection(this.db, this.householdId), record.id), cleanForFirestore(record));
+    await setDoc(doc(monthlyClosesCollection(this.db, this.householdId), record.id), cleanForFirestore(record));
   }
 
   private async loadCollections(
@@ -609,7 +601,6 @@ export class FirestoreHouseholdRepository implements DataRepository {
         (batch) => batch.set(snapshotRef(this.db, this.householdId, revision), cleanForFirestore(cloud.settings)),
         ...appendOrderedCollectionJobs(collectionFor("transactions"), cloud.transactions, (item) => item.id),
         ...appendOrderedCollectionJobs(collectionFor("sharedContributions"), cloud.sharedContributions, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("settlements"), cloud.settlements, (item) => item.id),
         ...appendOrderedCollectionJobs(collectionFor("accounts"), cloud.accounts, (item) => item.id),
         ...appendOrderedCollectionJobs(collectionFor("fixedCosts"), cloud.fixedCosts, (item) => item.id),
         ...appendOrderedCollectionJobs(collectionFor("assetHoldings"), cloud.assetHoldings, (item) => item.id),
@@ -622,6 +613,11 @@ export class FirestoreHouseholdRepository implements DataRepository {
         ...appendKeyedCollectionJobs(collectionFor("csvPresets"), cloud.csvPresets, (item) => safeDocId("csv", item.signature)),
       ];
       await commitJobs(this.db, jobs);
+      await commitJobs(
+        this.db,
+        appendOrderedCollectionJobs(collectionFor("settlements"), cloud.settlements, (item) => item.id),
+        SETTLEMENT_BATCH_LIMIT,
+      );
       const manifest = createCloudSnapshotManifest(revision, makeRevision(), this.uid, now);
       await commitAgainstLoadedManifest((transaction) => {
         transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(manifest));

@@ -11,6 +11,7 @@ import {
 describe("encrypted backups", () => {
   it("round-trips household data without placing plaintext figures in the export", async () => {
     const data = emptyData();
+    data.settings.showSettlementOnBalance = false;
     data.settings.currency = "LKR";
     data.transactions.push({
       id: "secret-transaction",
@@ -43,6 +44,7 @@ describe("encrypted backups", () => {
     const restored = await parseEncryptedBackup(encoded, "correct horse battery staple");
     expect(restored.transactions).toEqual(data.transactions);
     expect(restored.settlements).toEqual(data.settlements);
+    expect(restored.settings.showSettlementOnBalance).toBe(false);
     expect(restored.settings.currency).toBe("LKR");
   });
 

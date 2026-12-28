@@ -1,4 +1,4 @@
-import type { AppData, Settlement, WeeklyClose } from "../domain/types";
+import type { AppData, Settlement, MonthlyClose } from "../domain/types";
 
 export type RepositoryMode = "cloud" | "none";
 
@@ -18,9 +18,9 @@ export interface DataRepository {
     onError: (message: string) => void,
     options?: RepositorySubscriptionOptions,
   ): () => void;
-  /** Per-user ritual records live beside the authoritative household snapshot. */
-  loadWeeklyCloses?(): Promise<WeeklyClose[]>;
-  saveWeeklyClose?(record: WeeklyClose): Promise<void>;
+  /** Per-user close records live beside the authoritative household snapshot. */
+  loadMonthlyCloses?(): Promise<MonthlyClose[]>;
+  saveMonthlyClose?(record: MonthlyClose): Promise<void>;
 }
 
 /**

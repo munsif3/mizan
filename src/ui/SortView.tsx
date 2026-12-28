@@ -350,7 +350,7 @@ export function SortView({
     <div className="sort-view">
       <header className="sort-view-header sort-view-header-wide">
         <div>
-          <span className="mz-eyebrow">Step 2 of the weekly close</span>
+          <span className="mz-eyebrow">Sort</span>
           <h1 className="mz-display-l">{headerTitle}</h1>
           <p className="mz-body">Each one you name now is named forever {"\u2014"} and backfills your history.</p>
         </div>
@@ -373,7 +373,7 @@ export function SortView({
             />
           </div>
           <aside className="sort-side-column">
-            <section className="sort-subtle-card"><span className="sort-side-label">First, check the movement</span><p>Transfers are not spending. Confirming this pair keeps July from counting the same money twice.</p></section>
+            <section className="sort-subtle-card"><span className="sort-side-label">First, check the movement</span><p>Transfers are not spending. Confirming this pair keeps the month from counting the same money twice.</p></section>
           </aside>
         </div>
       ) : current ? (

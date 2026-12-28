@@ -263,6 +263,12 @@ export interface Transaction {
    * mixed insurance/investment split.
    */
   investmentAmount?: number;
+  /**
+   * What this row moved in its cash pocket (`holdingId`), in the pocket's own
+   * currency: positive in, negative out. Zero on a large withdrawal means the
+   * household said it was simply spent. See `cashPockets.ts`.
+   */
+  pocketAmount?: number;
   /** The other transaction in a confirmed internal-transfer pair. */
   linkedTransferId?: string;
   /** Candidate counterparts explicitly rejected by the household. */
@@ -503,6 +509,8 @@ interface HouseholdSettings {
   counterparties: Counterparty[];
   /** user-defined spending categories, referenced by `custom:<id>` keys */
   customCategories: CustomCategory[];
+  /** Whether Balance shows who owes whom. The record itself always stays in The Books. */
+  showSettlementOnBalance: boolean;
 }
 
 /**
@@ -521,25 +529,25 @@ export interface MerchantRule {
 
 export type MerchantRules = Record<string, MerchantRule>;
 
-export const WEEKLY_CLOSE_STEP_IDS = ["catch-up", "sort", "read", "decide"] as const;
-export type WeeklyCloseStep = (typeof WEEKLY_CLOSE_STEP_IDS)[number];
+export const MONTHLY_CLOSE_STEP_IDS = ["catch-up", "sort", "read", "decide"] as const;
+export type MonthlyCloseStep = (typeof MONTHLY_CLOSE_STEP_IDS)[number];
 
-/** A per-user answer record for one household week. Progress is resumable. */
-export interface WeeklyClose {
+/** A per-user answer record for one finished calendar month. Progress is resumable. */
+export interface MonthlyClose {
   id: string;
   householdId: string;
   uid: string;
-  /** ISO week identity, for example 2026-W31. */
-  weekIso: string;
+  /** The month being closed, "YYYY-MM". */
+  month: string;
   /** Empty until all four steps have been answered. */
   closedAt: string;
-  stepsCompleted: WeeklyCloseStep[];
+  stepsCompleted: MonthlyCloseStep[];
   sortedCount: number;
   committedPlanId?: string;
 }
 
 export interface AppData {
-  schemaVersion: 19;
+  schemaVersion: 20;
   transactions: Transaction[];
   sharedContributions: SharedContribution[];
   settlements: Settlement[];

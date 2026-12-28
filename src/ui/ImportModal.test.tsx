@@ -22,11 +22,13 @@ describe("ImportModal retries", () => {
   });
 
   it("allows another attempt in the same modal after a password failure", async () => {
+    const statement = new File(["statement"], "statement.pdf", { type: "application/pdf" });
     const failed: ImportResult = {
       imported: 0,
       duplicates: 0,
       needsReview: 0,
       failures: ["statement.pdf: Incorrect password."],
+      failedFiles: [{ file: statement, name: "statement.pdf", message: "Incorrect password.", reason: "password" }],
     };
     const succeeded: ImportResult = { imported: 3, duplicates: 0, needsReview: 0, failures: [] };
     const onImport = vi.fn().mockResolvedValueOnce(failed).mockResolvedValueOnce(succeeded);
@@ -44,7 +46,7 @@ describe("ImportModal retries", () => {
     const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     Object.defineProperty(fileInput, "files", {
       configurable: true,
-      value: [new File(["statement"], "statement.pdf", { type: "application/pdf" })],
+      value: [statement],
     });
     await act(async () => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
     await act(async () => button(container!, "Import 1 statement").click());
@@ -67,17 +69,20 @@ describe("ImportModal retries", () => {
   });
 
   it("offers manual column mapping for an unrecognized format but not a wrong password", async () => {
+    const mystery = new File(["statement"], "mystery.pdf", { type: "application/pdf" });
     const unrecognized: ImportResult = {
       imported: 0,
       duplicates: 0,
       needsReview: 0,
       failures: ["mystery.pdf: Not a statement layout Mizan recognizes yet."],
+      failedFiles: [{ file: mystery, name: "mystery.pdf", message: "Not a statement layout Mizan recognizes yet.", reason: "format" }],
     };
     const wrongPassword: ImportResult = {
       imported: 0,
       duplicates: 0,
       needsReview: 0,
       failures: ["mystery.pdf: Incorrect password."],
+      failedFiles: [{ file: mystery, name: "mystery.pdf", message: "Incorrect password.", reason: "password" }],
     };
     const onMapStatement = vi.fn();
     const onImport = vi.fn().mockResolvedValueOnce(wrongPassword).mockResolvedValueOnce(unrecognized);
@@ -94,7 +99,7 @@ describe("ImportModal retries", () => {
     const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     Object.defineProperty(fileInput, "files", {
       configurable: true,
-      value: [new File(["statement"], "mystery.pdf", { type: "application/pdf" })],
+      value: [mystery],
     });
     await act(async () => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
 
@@ -138,7 +143,50 @@ describe("ImportModal retries", () => {
     });
     await act(async () => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
     await act(async () => button(container!, "Import 1 statement").click());
-    expect(onImport.mock.calls[0]?.[3]).toBe("card");
+    expect(onImport.mock.calls[0]?.[0]).toMatchObject({ scopedAccountId: "card" });
+    await act(async () => root.unmount());
+  });
+
+  it("takes a second password, retries only the locked file, and undoes the automatic dates", async () => {
+    const files = ["a.html", "b.html"].map((name) => new File(["statement"], name, { type: "text/html" }));
+    const confirmedCoverage = [{ accountId: "card", label: "Sample card", start: "2031-02-24", end: "2031-03-23" }];
+    const first: ImportResult = {
+      imported: 5, duplicates: 0, needsReview: 0, confirmedCoverage,
+      failures: ["b.html: None of the 2 passwords opened this file."],
+      failedFiles: [{ file: files[1]!, name: "b.html", message: "None of the 2 passwords opened this file.", reason: "password" }],
+    };
+    const onImport = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce({ ...first, failures: [], failedFiles: [] });
+    const onUndoCoverage = vi.fn(() => "Sample card went back.");
+    container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(
+      <ImportModal onImport={onImport} onCsv={() => {}} onMapStatement={() => {}} onReview={() => {}} onClose={() => {}} onUndoCoverage={onUndoCoverage} />,
+    ));
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(fileInput, "files", { configurable: true, value: files });
+    await act(async () => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
+    await act(async () => button(container!, "A file uses a different DOB password").click());
+    const fields = [...container.querySelectorAll<HTMLInputElement>('input[type="password"]')];
+    expect(fields).toHaveLength(2);
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    for (const [index, field] of fields.entries()) {
+      await act(async () => {
+        setValue.call(field, `sample-${index}`);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await act(async () => button(container!, "Import 2 statements").click());
+    expect(onImport.mock.calls[0]?.[0]).toMatchObject({ files, passwords: { "ntb-html": ["sample-0", "sample-1"] } });
+    expect(container.textContent).toContain("Sample card24 Feb to 23 Mar");
+
+    await act(async () => button(container!, "Retry 1 file").click());
+    expect(onImport.mock.calls[1]?.[0]).toMatchObject({ files: [files[1]], earlier: first });
+
+    await act(async () => button(container!, "Undo").click());
+    expect(onUndoCoverage).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Sample card went back.");
+    expect(container.textContent).not.toContain("24 Feb to 23 Mar");
     await act(async () => root.unmount());
   });
 });

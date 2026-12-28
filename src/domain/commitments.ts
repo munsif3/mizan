@@ -103,6 +103,8 @@ export function applyCommitments(
   holdings: AssetHolding[],
 ): Transaction[] {
   return transactions.map((transaction) => {
+    // Money in a cash pocket already has its explanation.
+    if (transaction.pocketAmount) return transaction;
     const linked = transaction.commitmentId
       ? commitments.find((commitment) => commitment.id === transaction.commitmentId)
       : undefined;

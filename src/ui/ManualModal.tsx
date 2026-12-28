@@ -30,6 +30,7 @@ export function ManualModal({
   counterparties,
   assetHoldings = [],
   onAdd,
+  onForeignCash,
   onClose,
 }: {
   accounts: Account[];
@@ -38,6 +39,7 @@ export function ManualModal({
   counterparties: Counterparty[];
   assetHoldings?: AssetHolding[];
   onAdd: (entry: ManualEntry) => void;
+  onForeignCash?: () => void;
   onClose: () => void;
 }) {
   const categoryChoices = spendingCategoryOptions(customCategories);
@@ -121,6 +123,7 @@ export function ManualModal({
 
   return (
     <Modal title="Add transaction" onClose={onClose}>
+      {onForeignCash && <button type="button" className="link-button" onClick={onForeignCash}>Changed money into another currency?</button>}
       <form onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <div className="form-grid">
         <label className="field"><span>Date</span><input aria-label="Date" type="date" required value={date} onChange={(event) => setDate(event.target.value)} /></label>

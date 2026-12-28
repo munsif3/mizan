@@ -28,6 +28,7 @@ export interface HouseholdSettingsProps {
   target: SettingsTarget;
   onUpdateMembers: (members: Member[]) => void;
   onUpdateAccounts: (accounts: Account[]) => void;
+  onUpdateShowSettlement: (show: boolean) => void;
   requestConfirmation: RequestConfirmation;
 }
 
@@ -229,6 +230,7 @@ export function HouseholdSettings({
   target,
   onUpdateMembers,
   onUpdateAccounts,
+  onUpdateShowSettlement,
   requestConfirmation,
 }: HouseholdSettingsProps) {
   const currenciesId = useId();
@@ -822,6 +824,20 @@ export function HouseholdSettings({
           </article>
         )}
       </div>
+
+      {members.length > 1 && (
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={data.settings.showSettlementOnBalance}
+            onChange={(event) => onUpdateShowSettlement(event.target.checked)}
+          />
+          <span>
+            <strong>Show who owes whom on Balance</strong>
+            <small>It always stays in The Books.</small>
+          </span>
+        </label>
+      )}
 
       {lifecycleMemberId && members.find((member) => member.id === lifecycleMemberId) && (
         <MemberLifecycleDialog

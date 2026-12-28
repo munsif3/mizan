@@ -61,11 +61,7 @@ describe("CatchUpView", () => {
       direction: "debit",
       kind: "expense",
     }];
-    const summary = {
-      ...computeMonthSummary(data, "2026-07", new Date(2026, 6, 31)),
-      reviewQueueCount: 2,
-      transfers: [{ fromId: "sam", toId: "alex", fromName: "Sam", toName: "Alex", amount: 48_600 }],
-    };
+    const summary = computeMonthSummary(data, "2026-07", new Date(2026, 6, 31));
     const onOpenImport = vi.fn();
     const onConfirmCoverage = vi.fn();
     container = document.createElement("div");
@@ -79,7 +75,6 @@ describe("CatchUpView", () => {
         transactions={data.transactions}
         summary={summary}
         today={new Date(2026, 6, 31)}
-        money={(value) => `LKR ${value.toLocaleString("en")}`}
         onOpenImport={onOpenImport}
         onConfirmCoverage={onConfirmCoverage}
       />,
@@ -87,9 +82,7 @@ describe("CatchUpView", () => {
 
     expect([...container.querySelectorAll<HTMLElement>(".catch-up-account-row")].map((row) => row.dataset.accountId))
       .toEqual(["behind", "current"]);
-    expect(container.textContent).toContain("When this one lands");
-    expect(container.textContent).toContain("don't settle until this is in");
-    expect(container.textContent).not.toContain("Forward the bank");
+    expect(container.querySelector("h1")?.textContent).toBe("1 account is missing for July.");
 
     const addIt = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Add it"))!;
     await act(async () => addIt.click());
@@ -100,5 +93,23 @@ describe("CatchUpView", () => {
     expect(onConfirmCoverage).toHaveBeenCalledWith([
       { accountId: "behind", throughDate: "2026-07-31" },
     ], "manual");
+
+    // Weeks later, the same answer for July must not vouch for August.
+    const later = new Date(2026, 7, 20);
+    await act(async () => root?.render(
+      <CatchUpView
+        accounts={data.accounts}
+        members={data.settings.members}
+        transactions={data.transactions}
+        summary={computeMonthSummary(data, "2026-07", later)}
+        today={later}
+        onOpenImport={onOpenImport}
+        onConfirmCoverage={onConfirmCoverage}
+      />,
+    ));
+    onConfirmCoverage.mockClear();
+    await act(async () => [...container!.querySelectorAll("button")]
+      .filter((button) => button.textContent?.includes("Nothing new")).at(-1)?.click());
+    expect(onConfirmCoverage.mock.calls[0]![0][0].throughDate).toBe("2026-07-31");
   });
 });

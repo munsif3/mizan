@@ -55,6 +55,7 @@ export function transitionTransactionClassification(
     delete next.commitmentId;
     delete next.investmentAmount;
     if (patch.kind !== "investment_transfer") delete next.holdingId;
+    delete next.pocketAmount;
   }
   if (patch.beneficiary) delete next.beneficiarySource;
   if (patch.kind && !isSpendKind(patch.kind)) {
@@ -400,6 +401,7 @@ export function transitionResetClassification(data: AppData, id: string): AppDat
     delete next.holdingId;
     delete next.commitmentId;
     delete next.investmentAmount;
+    delete next.pocketAmount;
     delete next.linkedTransferId;
     next = withAccountBeneficiaryDefault(next, data.accounts, data.settings.members);
     return next;
@@ -530,6 +532,7 @@ export function transitionAssetHoldings(data: AppData, assetHoldings: AssetHoldi
     const next = { ...transaction };
     delete next.holdingId;
     delete next.investmentAmount;
+    delete next.pocketAmount;
     return next;
   });
   const fixedCosts = data.fixedCosts.map((commitment) => {
@@ -572,6 +575,7 @@ export function transitionConfirmTransfer(data: AppData, debitId: string, credit
       delete next.holdingId;
       delete next.commitmentId;
       delete next.investmentAmount;
+      delete next.pocketAmount;
       return next;
     }),
   };

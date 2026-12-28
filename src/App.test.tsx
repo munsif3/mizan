@@ -98,18 +98,17 @@ describe("UI render smoke", () => {
       <BalanceView
         summary={summary}
         money={(v) => `USD ${v}`}
-        lastCheckInAt=""
         onOpenSettings={() => {}}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onOpenBooks={() => {}}
       />,
     );
     expect(html).toContain("You&#x27;ve saved");
-    expect(html).toContain("income, accounted for");
-    expect(html).toContain("Bring transactions up to date");
+    expect(html).toContain("How this adds up");
+    expect(html).not.toContain("income, accounted for");
+    expect(html).not.toContain("Bring transactions up to date");
     expect(html).toContain("Open the books");
     expect(html).toContain("Between you");
     expect(html).not.toContain("Monthly financial summary");
@@ -182,16 +181,15 @@ describe("UI render smoke", () => {
       <BalanceView
         summary={confirmed}
         money={(value) => `LKR ${Math.round(value).toLocaleString("en-US")}`}
-        lastCheckInAt=""
         onOpenSettings={() => {}}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onOpenBooks={() => {}}
       />,
     );
-    expect(home).toContain("LKR 409,275");
+    expect(Math.round(confirmed.incomeTotal)).toBe(409_275);
+    expect(home).toContain(`LKR ${Math.round(confirmed.projectedSaved).toLocaleString("en-US")}`);
   });
 
   it("pauses the forecast when the current month has no activity", () => {
@@ -202,66 +200,15 @@ describe("UI render smoke", () => {
       <BalanceView
         summary={summary}
         money={(v) => `USD ${v}`}
-        lastCheckInAt=""
         onOpenSettings={() => {}}
         onOpenImport={() => {}}
         onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
         onConfirmIncome={() => {}}
         onOpenBooks={() => {}}
       />,
     );
     expect(html).toContain("hasn&#x27;t been measured yet");
-    expect(html).toContain("entirely-unmeasured");
     expect(html).not.toContain("You&#x27;ve saved");
-  });
-
-  it("renders the weekly ritual alongside the highest-ranked action on Balance", () => {
-    const data = threeMemberData();
-    data.transactions = data.transactions
-      .filter((txn) => txn.category !== "uncategorized")
-      .concat({
-        id: "fresh",
-        date: "2026-07-15",
-        description: "FRESH ACTIVITY",
-        amount: 1000,
-        category: "food",
-        beneficiary: { type: "household" },
-        account: "Ana Card",
-        note: "",
-        source: "manual",
-        direction: "debit",
-        kind: "expense",
-      });
-    const summary = computeMonthSummary(data, "2026-07", new Date(2026, 6, 15));
-    const html = renderToString(
-      <BalanceView
-        summary={summary}
-        money={(v) => `USD ${v}`}
-        lastCheckInAt=""
-        onOpenSettings={() => {}}
-        onOpenImport={() => {}}
-        onReviewQueue={() => {}}
-        onCompleteCheckIn={() => {}}
-        onConfirmIncome={() => {}}
-        onOpenBooks={() => {}}
-        weeklyClose={{
-          weekIso: "2026-W31",
-          weekNumber: 31,
-          record: null,
-          streak: 2,
-          accountsCurrent: 2,
-          accountsTotal: 3,
-          sortCount: 0,
-          movementCount: 2,
-          opportunityCount: 1,
-        }}
-        onOpenWeeklyClose={() => {}}
-      />,
-    );
-    expect(html).toContain("The weekly close");
-    expect(html).toContain("Close week 31");
-    expect(html.match(/balance-action-card/g)).toHaveLength(1);
   });
 
   it("renders the ledger without the sort queue and keeps accessible row actions", () => {
@@ -304,6 +251,7 @@ describe("UI render smoke", () => {
         data={data}
         onUpdateMembers={() => {}}
         onUpdateTarget={() => {}}
+        onUpdateShowSettlement={() => {}}
         onUpdateCurrency={() => {}}
         onUpdateFxRates={() => {}}
         onUpdateFixedCosts={() => {}}

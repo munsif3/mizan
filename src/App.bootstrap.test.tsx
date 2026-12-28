@@ -3,10 +3,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthState } from "./auth/authStore";
 import { addMonths, isoDateOf, monthLabel } from "./domain/dates";
-import type { AppData } from "./domain/types";
+import type { Account, AppData, Transaction } from "./domain/types";
 import type { HouseholdMeta, UserProfile } from "./household/types";
 import type { AppPresentationModel } from "./app/AppPresentation";
 import { makeImportedTransaction } from "./import/importedTransaction";
+import { StatementPasswordError } from "./import/types";
 import { emptyData } from "./storage/schema";
 import type { ImportResult } from "./ui/ImportModal";
 
@@ -104,7 +105,6 @@ const profile: UserProfile = {
   categoryFilter: "all",
   beneficiaryFilter: "all",
   payerFilter: "all",
-  lastCheckInByHousehold: {},
   updatedAt: "2026-07-12T00:00:00.000Z",
 };
 
@@ -242,17 +242,17 @@ describe("signed-in startup bootstrap", () => {
     expect(container.querySelector(".books-view")).toBeNull();
   });
 
-  it("keeps a weekly-close deep link open while the saved view preference loads", async () => {
-    window.history.replaceState(null, "", "/#weekly-close/step-1");
+  it("keeps a monthly-close deep link open while the saved view preference loads", async () => {
+    window.history.replaceState(null, "", "/#monthly-close");
     bootstrap.loadUserProfile.mockResolvedValue({ ...profile, lastView: "trend" });
     bootstrap.loadUserHouseholds.mockResolvedValue([]);
     bootstrap.loadHouseholdMeta.mockResolvedValue(meta);
     bootstrap.repositoryLoad.mockResolvedValue(householdData());
 
     await act(async () => root.render(<App />));
-    await vi.waitFor(() => expect(container.querySelector(".weekly-close-view")).not.toBeNull());
-    expect(container.querySelector(".weekly-close-progress")).not.toBeNull();
-    expect(window.location.hash).toBe("#weekly-close/step-1");
+    await vi.waitFor(() => expect(container.querySelector(".monthly-close-view")).not.toBeNull());
+    expect(container.querySelector(".monthly-close-progress")).not.toBeNull();
+    expect(window.location.hash).toBe("#monthly-close");
   });
 
   it("offers a retry and completes startup after a transient profile failure", async () => {
@@ -377,14 +377,14 @@ describe("signed-in startup bootstrap", () => {
     });
     let result!: ImportResult;
     await act(async () => {
-      result = currentModel().actions.ledger.ingestTransactions([row, { ...row }], []);
+      result = currentModel().actions.ledger.ingestTransactions([row, { ...row }]);
     });
     expect(result).toMatchObject({ imported: 2, duplicates: 0 });
     const recorded = currentModel().session.data.transactions;
     expect(recorded.map((txn) => txn.id)).toEqual([row.id, `${row.id}_1`]);
     expect(recorded.reduce((sum, txn) => sum + txn.amount, 0)).toBe(1700);
     await act(async () => {
-      result = currentModel().actions.ledger.ingestTransactions([row, { ...row }], []);
+      result = currentModel().actions.ledger.ingestTransactions([row, { ...row }]);
     });
     expect(result).toMatchObject({ imported: 0, duplicates: 2 });
     expect(currentModel().session.data.transactions).toEqual(recorded);
@@ -397,19 +397,143 @@ describe("signed-in startup bootstrap", () => {
       account: "Test Card", direction: "debit",
     });
     const files = [new File(["fixture"], "first.html"), new File(["fixture"], "overlap.html")];
-    bootstrap.parse.mockImplementation(async (file: File) =>
-      Array.from({ length: file.name === "first.html" ? 2 : 3 }, () => ({ ...row })));
+    bootstrap.parse.mockImplementation(async (file: File) => ({
+      transactions: Array.from({ length: file.name === "first.html" ? 2 : 3 }, () => ({ ...row })),
+      sections: [],
+    }));
     let result!: ImportResult;
     await act(async () => {
-      result = await currentModel().actions.ledger.importStatements(files, {}, () => undefined);
+      result = await currentModel().actions.ledger.importStatements({ files, passwords: {}, onProgress: () => undefined });
     });
     expect(result).toMatchObject({ imported: 3, duplicates: 2, failures: [] });
     expect(new Set(currentModel().session.data.transactions.map((txn) => txn.id)).size).toBe(3);
     expect(currentModel().session.notice).toContain("Imported 3 transactions; skipped 2 duplicates.");
     await act(async () => {
-      result = await currentModel().actions.ledger.importStatements([...files].reverse(), {}, () => undefined);
+      result = await currentModel().actions.ledger.importStatements({ files: [...files].reverse(), passwords: {}, onProgress: () => undefined });
     });
     expect(result).toMatchObject({ imported: 0, duplicates: 5, failures: [] });
     expect(currentModel().session.data.transactions).toHaveLength(3);
+  });
+
+  describe("statement periods", () => {
+    const registered = (id: string, match: string): Account => ({
+      id, label: `${id} account`, owner: "ana", beneficiaryDefault: "owner", match: [match],
+    });
+    const row = (account: string, date: string, extra: Partial<Transaction> = {}) => ({
+      ...makeImportedTransaction({ date, description: `SHOP ${account}`, amount: 40, account, direction: "debit" }), ...extra,
+    });
+    const file = (name: string) => new File(["fixture"], name);
+    const request = (files: File[], passwords: Record<string, string[]> = {}, earlier?: ImportResult) =>
+      ({ files, passwords, onProgress: () => undefined, ...(earlier ? { earlier } : {}) });
+    const coverage = () => Object.fromEntries(currentModel().session.data.accounts.map((item) => [item.id, item.coverage?.throughDate]));
+
+    async function run(input: Parameters<ReturnType<typeof currentModel>["actions"]["ledger"]["importStatements"]>[0]) {
+      let result!: ImportResult;
+      await act(async () => { result = await currentModel().actions.ledger.importStatements(input); });
+      return result;
+    }
+
+    async function household() {
+      const data = householdData();
+      data.accounts = [registered("card", "CARD-1"), registered("joint", "JOINT-1"), registered("dollar", "DOLLAR-1")];
+      await renderHousehold(data);
+    }
+
+    it("opens one batch with two people's passwords and names only the file that stays locked", async () => {
+      await household();
+      const files = [file("may.html"), file("may.html"), file("may.html")];
+      const passwordFor = new Map([[files[0], "one"], [files[1], "two"], [files[2], "three"]]);
+      bootstrap.parse.mockImplementation(async (candidate: File, password: string) => {
+        if (passwordFor.get(candidate) !== password) throw new StatementPasswordError("Wrong password.");
+        return { transactions: [row("JOINT-1", "2026-05-04"), ...(password === "two" ? [row("CARD-1", "2026-05-05")] : [])], sections: [] };
+      });
+      const first = await run(request(files, { "test-statement": ["one", "two"] }));
+      expect(first).toMatchObject({ imported: 2, duplicates: 1, failedFiles: [{ name: "may (3).html", reason: "password" }] });
+      expect(first.failedFiles![0]!.file).toBe(files[2]);
+
+      const second = await run(request([files[2]!], { "test-statement": ["one", "two", "three"] }, first));
+      expect(second).toMatchObject({ imported: 2, duplicates: 2, failures: [] });
+      // The receipt and the visible notice never carry a password.
+      expect(JSON.stringify([second, currentModel().session.notice, currentModel().session.data])).not.toMatch(/"(one|two|three)"/);
+    });
+
+    it("marks accounts up to date from the stated period, and undo changes nothing else", async () => {
+      await household();
+      bootstrap.parse.mockResolvedValue({
+        transactions: [row("CARD-1", "2026-05-02")],
+        sections: [
+          { account: "CARD-1", start: "2026-04-24", end: "2026-05-23" },
+          { account: "JOINT-1", start: "2026-05-01", end: "2026-05-31" },
+        ],
+      });
+      const result = await run(request([file("card.html")]));
+      expect(result.confirmedCoverage).toMatchObject([{ accountId: "card", end: "2026-05-23" }, { accountId: "joint", end: "2026-05-31" }]);
+      expect(result.coverageCandidates).toEqual([]);
+      expect(coverage()).toEqual({ card: "2026-05-23", joint: "2026-05-31", dollar: undefined });
+      expect(currentModel().ui.coverageUndoNotice).toBe(currentModel().session.notice);
+
+      const transactions = currentModel().session.data.transactions;
+      await act(async () => { currentModel().actions.ledger.undoImportedCoverage(); });
+      expect(coverage()).toEqual({ card: undefined, joint: undefined, dollar: undefined });
+      expect(currentModel().session.data.transactions).toBe(transactions);
+      expect(currentModel().ui.coverageUndoNotice).toBe("");
+
+      // Importing the same file again adds no rows but can still bring the account up to date.
+      expect(await run(request([file("card.html")]))).toMatchObject({ imported: 0, duplicates: 1 });
+      expect(coverage().card).toBe("2026-05-23");
+    });
+
+    it("closes a gap when the missing statement opens on a retry, and undoes the whole sitting", async () => {
+      await household();
+      bootstrap.parse.mockImplementation(async (candidate: File, password: string) => {
+        const month = candidate.name.slice(0, 2);
+        if (month === "05" && password !== "right") throw new StatementPasswordError("Wrong password.");
+        return { transactions: [row("JOINT-1", `2026-${month}-03`)], sections: [{ account: "JOINT-1", start: `2026-${month}-01`, end: `2026-${month}-${month === "05" ? "31" : "30"}` }] };
+      });
+      const files = [file("04.html"), file("05.html"), file("06.html")];
+      const first = await run(request(files, { "test-statement": ["wrong"] }));
+      expect(first).toMatchObject({ coverageReview: [{ accountId: "joint", reason: "gap", confirmedThrough: "2026-04-30" }] });
+      expect(coverage().joint).toBe("2026-04-30");
+
+      const second = await run(request([files[1]!], { "test-statement": ["right"] }, first));
+      expect(second).toMatchObject({ coverageReview: [], confirmedCoverage: [{ accountId: "joint", start: "2026-04-01", end: "2026-06-30" }] });
+      expect(coverage().joint).toBe("2026-06-30");
+      await act(async () => { currentModel().actions.ledger.undoImportedCoverage(); });
+      expect(coverage().joint).toBeUndefined();
+    });
+
+    it("keeps each section of a consolidated file on its own account when one account started the import", async () => {
+      await household();
+      bootstrap.parse.mockResolvedValue({
+        transactions: [row("JOINT-1", "2026-05-02"), row("UNKNOWN-9", "2026-05-02")],
+        sections: [
+          { account: "JOINT-1", start: "2026-05-01", end: "2026-05-31" },
+          { account: "UNKNOWN-9", start: "2026-05-01", end: "2026-05-31" },
+        ],
+      });
+      const result = await run({ ...request([file("all.html")]), scopedAccountId: "card" });
+      expect(coverage()).toEqual({ card: undefined, joint: "2026-05-31", dollar: undefined });
+      expect(currentModel().session.data.transactions.map((txn) => txn.accountId)).toEqual(["joint", undefined]);
+      expect(result.unlinkedAccounts).toEqual(["UNKNOWN-9"]);
+    });
+
+    it("holds dollar rows until a rate is given, then counts them and the period", async () => {
+      await household();
+      bootstrap.parse.mockResolvedValue({
+        transactions: [row("DOLLAR-1", "2026-05-02")],
+        sections: [{ account: "DOLLAR-1", start: "2026-05-01", end: "2026-05-31", currency: "USD" }],
+      });
+      const held = await run(request([file("dollars.html")]));
+      expect(held).toMatchObject({ imported: 0, confirmedCoverage: [], coverageCandidates: [], held: [{ currency: "USD" }] });
+      expect(currentModel().session.data.transactions).toEqual([]);
+      expect(coverage().dollar).toBeUndefined();
+
+      let added!: ImportResult;
+      await act(async () => { added = currentModel().actions.ledger.importHeldRows(held.held![0]!, 300, held); });
+      expect(added).toMatchObject({ imported: 1, held: [], confirmedCoverage: [{ accountId: "dollar", end: "2026-05-31" }] });
+      expect(currentModel().session.data.transactions).toMatchObject([{ amount: 12_000, accountId: "dollar" }]);
+      // The same file later is a duplicate, not another question.
+      expect(await run(request([file("dollars.html")]))).toMatchObject({ imported: 0, duplicates: 1, held: [] });
+    });
   });
 });

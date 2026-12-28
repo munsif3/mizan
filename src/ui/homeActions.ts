@@ -5,7 +5,6 @@ export type HomeActionFamily =
   | "recent_activity"
   | "classification"
   | "income_confirmation"
-  | "weekly_check_in"
   | "contribution_confirmation"
   | "settlement"
   | "fixed_cost_duplicate"
@@ -39,8 +38,8 @@ export interface HomeAction {
 
 /**
  * Lower numbers appear first. The gaps are intentional so a family can gain a
- * more specific priority later without changing the broad weekly workflow:
- * forecast integrity, weekly check-in, reconciliation, then planning.
+ * more specific priority later without changing the broad order:
+ * forecast integrity, reconciliation, then planning.
  */
 export const HOME_ACTION_PRIORITY: Record<HomeActionFamily, number> = {
   account_coverage: 10,
@@ -49,7 +48,6 @@ export const HOME_ACTION_PRIORITY: Record<HomeActionFamily, number> = {
   recent_activity: 40,
   classification: 50,
   income_confirmation: 60,
-  weekly_check_in: 100,
   contribution_confirmation: 200,
   settlement: 210,
   fixed_cost_duplicate: 300,
@@ -62,7 +60,7 @@ export function homeActionEstimateMinutes(family: HomeActionFamily, count = 1): 
   if (family === "account_coverage") return 2;
   if (family === "classification") return Math.max(1, Math.ceil(count / 8));
   if (family === "income_confirmation" || family === "settlement") return 1;
-  if (family === "weekly_check_in" || family === "save_rate") return 4;
+  if (family === "save_rate") return 4;
   if (family === "contribution_confirmation") return 3;
   return 2;
 }

@@ -107,7 +107,7 @@ describe("household helpers", () => {
     }];
 
     const cloud = appDataToCloudCollections(data, "user_1", "2026-07-09T00:00:00.000Z");
-    expect(cloud.settings?.schemaVersion).toBe(12);
+    expect(cloud.settings?.schemaVersion).toBe(13);
     expect(cloud.merchantRules[0]?.key).toBe("SHOP");
     expect(cloud.csvPresets[0]?.signature).toBe("signature_1");
     expect(cloud.incomeReceipts).toEqual(data.incomeReceipts);
@@ -166,7 +166,7 @@ describe("household helpers", () => {
       } as never],
     });
     expect(data.fixedCosts[0]?.kind).toBe("expense");
-    expect(data.schemaVersion).toBe(19);
+    expect(data.schemaVersion).toBe(20);
   });
 
   it("defaults cloud v6 income sources to monthly ordinary treatment", () => {
@@ -192,20 +192,30 @@ describe("household helpers", () => {
     expect(data.incomeReceipts[0]).toMatchObject({
       label: "Salary", taxRate: 0, taxWithheld: true, budgetTreatment: "ordinary",
     });
-    expect(data.schemaVersion).toBe(19);
+    expect(data.schemaVersion).toBe(20);
+  });
+
+  it("carries the Balance settle-up choice and defaults it on for cloud v12", () => {
+    const data = emptyData();
+    data.settings.showSettlementOnBalance = false;
+    const cloud = appDataToCloudCollections(data, "user_1");
+    expect(cloudCollectionsToAppData(cloud).settings.showSettlementOnBalance).toBe(false);
+    const v12 = { ...cloud.settings!, schemaVersion: 12 as 13 };
+    delete v12.showSettlementOnBalance;
+    expect(cloudCollectionsToAppData({ settings: v12 }).settings.showSettlementOnBalance).toBe(true);
   });
 
   it("rejects household data written by a newer cloud schema", () => {
     const settings = appDataToCloudCollections(emptyData(), "user_1").settings!;
     expect(() => cloudCollectionsToAppData({
-        settings: { ...settings, schemaVersion: 13 as 12 },
-    })).toThrow(/cloud schema v13.*update Mizan/i);
+        settings: { ...settings, schemaVersion: 14 as 13 },
+    })).toThrow(/cloud schema v14.*update Mizan/i);
   });
 
   it("maps a full reset to empty split collections with valid settings", () => {
     const reset = emptyData();
     const cloud = appDataToCloudCollections(reset, "user_1", "2026-07-10T00:00:00.000Z");
-    expect(cloud.settings?.schemaVersion).toBe(12);
+    expect(cloud.settings?.schemaVersion).toBe(13);
     expect(cloud.transactions).toEqual([]);
     expect(cloud.sharedContributions).toEqual([]);
     expect(cloud.accounts).toEqual([]);

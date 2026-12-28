@@ -25,10 +25,10 @@ import type {
   SpendBeneficiary,
   Split,
   Transaction,
-  WeeklyClose as WeeklyCloseRecord,
-  WeeklyCloseStep,
+  MonthlyClose as MonthlyCloseRecord,
+  MonthlyCloseStep,
 } from "../domain/types";
-import { firstIncompleteWeeklyCloseStep, WEEKLY_CLOSE_STEP_IDS, weeklyCloseId, weeklyCloseIsClosed, weeklyCloseStreak, weeklyCloseWeekIso, weeklyCloseWeekNumber } from "../domain/weeklyClose";
+import { closeStateFor, monthlyCloseId, monthlyCloseState } from "../domain/monthlyClose";
 import { hasLocalFinancialData } from "../household/households";
 import type { ImportResult } from "../ui/ImportModal";
 import type { AccountCoverageConfirmation } from "../ui/AccountCoverageConfirm";
@@ -46,10 +46,15 @@ import type { HomeViewProps } from "../ui/HomeView";
 import { MonthNavigator } from "../ui/MonthNavigator";
 import { OnboardingView } from "../ui/OnboardingView";
 import { SortView } from "../ui/SortView";
-import { WeeklyClose } from "../ui/WeeklyClose";
-import { WeeklyReceipt, type WeeklyReceiptValues } from "../ui/WeeklyReceipt";
+import { MonthlyClose } from "../ui/MonthlyClose";
 import { TransactionsView } from "../ui/TransactionsView";
 import type { AppDerivedState } from "./useAppDerivedState";
+import type { Cash } from "./useCash";
+import type { Phone } from "./usePhone";
+import type { CashModalProps } from "../ui/CashModal";
+import type { CashTask } from "../ui/CashCard";
+import type { TextFill } from "../domain/phoneTexts";
+import { handlePhoneBack } from "../platform/phone";
 import type { HouseholdSession, View } from "./useHouseholdSession";
 import { EMPTY_LEDGER_FILTERS } from "./useHouseholdSession";
 import {
@@ -67,6 +72,8 @@ const ResetHouseholdModal = lazy(() => import("../ui/ResetHouseholdModal").then(
 const ImportModal = lazy(() => import("../ui/ImportModal").then((m) => ({ default: m.ImportModal })));
 const CsvImportModal = lazy(() => import("../ui/CsvImportModal").then((m) => ({ default: m.CsvImportModal })));
 const ManualModal = lazy(() => import("../ui/ManualModal").then((m) => ({ default: m.ManualModal })));
+const CashModal = lazy(() => import("../ui/CashModal").then((m) => ({ default: m.CashModal })));
+const PhoneModal = lazy(() => import("../ui/PhoneModal").then((m) => ({ default: m.PhoneModal })));
 const IncomeConfirmModal = lazy(() => import("../ui/IncomeConfirmModal").then((m) => ({ default: m.IncomeConfirmModal })));
 const OneOffIncomeModal = lazy(() => import("../ui/OneOffIncomeModal").then((m) => ({ default: m.OneOffIncomeModal })));
 const SharedContributionModal = lazy(() => import("../ui/SharedContributionModal").then((m) => ({ default: m.SharedContributionModal })));
@@ -75,11 +82,12 @@ const EfficiencyOutcomeModal = lazy(() => import("../ui/EfficiencyModal").then((
 const EfficiencyReviewModal = lazy(() => import("../ui/EfficiencyModal").then((m) => ({ default: m.EfficiencyReviewModal })));
 const BackupPasswordDialog = lazy(() => import("../ui/BackupPasswordDialog").then((m) => ({ default: m.BackupPasswordDialog })));
 
-type SimpleModalKind = "import" | "manual" | "one-off-income" | "clear-transactions" | "reset";
+type SimpleModalKind = "import" | "manual" | "phone" | "one-off-income" | "clear-transactions" | "reset";
 
 export type ModalState =
   | null
   | { kind: SimpleModalKind; accountId?: string }
+  | { kind: "cash"; task: CashTask }
   | { kind: "settings"; target: SettingsTarget };
 
 interface UndoChange {
@@ -122,6 +130,10 @@ interface PresentationUiState {
   statementAccountId?: string;
   setStatementAccountId: Dispatch<SetStateAction<string | undefined>>;
   undoChange: UndoChange | null;
+  /** The notice that announced automatic coverage, while it can still be undone. */
+  coverageUndoNotice: string;
+  /** The notice that announced a cash answer or bank texts, while it can still be undone. */
+  ledgerUndoNotice: string;
 }
 
 interface PresentationActions {
@@ -129,13 +141,13 @@ interface PresentationActions {
     updateMembers: (members: Member[]) => void;
     updateCounterparties: (counterparties: Counterparty[]) => void;
     updateCustomCategories: (categories: CustomCategory[]) => void;
-    completeWeeklyCheckIn: () => void;
     addOneOffIncome: ComponentProps<typeof OneOffIncomeModal>["onSave"];
     markSettled: (transfer: Transfer) => Promise<void>;
     undoLastSettlement: () => Promise<void>;
   };
   budget: {
     updateAccounts: (accounts: Account[]) => void;
+    linkPhoneAccount: (accountId: string, pattern: string) => void;
     updateFixedCosts: (fixedCosts: FixedCost[]) => void;
     updateAssetHoldings: (holdings: AssetHolding[]) => void;
     deleteRules: (merchants: string[]) => void;
@@ -146,7 +158,14 @@ interface PresentationActions {
     addManual: (entry: ManualEntry) => void;
     importStatements: ComponentProps<typeof ImportModal>["onImport"];
     mapStatementTable: ComponentProps<typeof ImportModal>["onMapStatement"];
-    ingestTransactions: (transactions: Transaction[], failures: string[], notes?: string[], scopedAccountId?: string) => ImportResult;
+    ingestTransactions: (transactions: Transaction[], options?: { notes?: string[]; scopedAccountId?: string }) => ImportResult;
+    importHeldRows: NonNullable<ComponentProps<typeof ImportModal>["onImportHeld"]>;
+    addTexts: (fill: TextFill) => void;
+    cashIn: CashModalProps["onCashIn"];
+    cashCounted: CashModalProps["onCounted"];
+    cashBack: CashModalProps["onCashBack"];
+    cashWasSpent: (row: Transaction) => void;
+    undoImportedCoverage: () => string;
     confirmImportedAccountCoverage: (confirmations: AccountCoverageConfirmation[], source?: "statement" | "manual") => void;
     setTransactionCategory: (id: string, category: CategoryKey) => void;
     setTransactionBeneficiary: (id: string, beneficiary: SpendBeneficiary) => void;
@@ -158,6 +177,7 @@ interface PresentationActions {
     categorizeMerchants: (entries: { merchant: string; rule: MerchantRule }[]) => void;
     rememberTransactionMerchant: (id: string) => void;
     undoLastLedgerChange: () => void;
+    undoAnnouncedChange: () => void;
     resetTransactionClassification: (id: string) => void;
     unlinkCommitment: (id: string) => void;
     confirmTransfer: (debitId: string, creditId: string) => void;
@@ -183,9 +203,14 @@ interface PresentationActions {
 export interface AppPresentationModel {
   session: HouseholdSession;
   derived: AppDerivedState;
+  /** The bank texts on this phone; null in a browser. */
+  phone: Phone | null;
+  cash: Cash;
   ui: PresentationUiState;
   actions: PresentationActions;
 }
+
+const MONTHLY_CLOSE_HASH = "#monthly-close";
 
 const VIEW_TITLES: Record<View, string> = {
   balance: "Balance",
@@ -225,6 +250,8 @@ function SettingsOverlays({ model }: { model: AppPresentationModel }) {
   const settingsProps: ComponentProps<typeof SettingsModal> = {
     data,
     onUpdateMembers: updateMembers,
+    onUpdateShowSettlement: (showSettlementOnBalance) =>
+      setData((previous) => ({ ...previous, settings: { ...previous.settings, showSettlementOnBalance } })),
     onUpdateTarget: (targetSaveRate) =>
       setData((previous) => ({ ...previous, settings: { ...previous.settings, targetSaveRate } })),
     onUpdateCurrency: (currency, locale) =>
@@ -430,11 +457,11 @@ function OnboardingPresentation({ model }: { model: AppPresentationModel }) {
 function WorkspaceContent({ model }: { model: AppPresentationModel }) {
   const [booksOpen, setBooksOpen] = useState(false);
   const [catchUpOpen, setCatchUpOpen] = useState(false);
-  const [weeklyCloseOpen, setWeeklyCloseOpen] = useState(false);
-  const [weeklyReceipt, setWeeklyReceipt] = useState<WeeklyReceiptValues | null>(null);
+  /** The month being closed, while its workflow is open. */
+  const [closingMonth, setClosingMonth] = useState("");
   const {
     data, view, setView, setMonth, privacy, setPrivacy, theme, setTheme, ledgerFilters, setLedgerFilters,
-    lastCheckInByHousehold, notice, householdMeta, syncStatus, auth, weeklyCloses, saveWeeklyClose, setWeeklyCloses,
+    notice, householdMeta, syncStatus, auth, monthlyCloses, saveMonthlyClose, setMonthlyCloses,
   } = model.session;
   const {
     today, todayMonth, navigationMonths, currentMonth, summary, completedMonthSummaries, efficiency, queue, history, coverageRows, selectedMonthCompleteness, transferCandidates,
@@ -442,33 +469,33 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
   } = model.derived;
   const {
     setModal, setSplitTxn, setIncomeConfirm, setContributionConfirm, setEfficiencyReview,
-    setEfficiencyVerification, undoChange,
+    setEfficiencyVerification, undoChange, coverageUndoNotice, ledgerUndoNotice,
   } = model.ui;
   const {
     setTransactionCategory, setTransactionBeneficiary, setTransactionKind, setTransactionCounterparty,
     setTransactionAccount, setTransactionHolding, categorizeMerchant, categorizeMerchants, rememberTransactionMerchant,
-    undoLastLedgerChange, resetTransactionClassification, unlinkCommitment, confirmTransfer, rejectTransfer,
-    removeTransaction, saveSplit,
+    undoLastLedgerChange, undoAnnouncedChange, resetTransactionClassification, unlinkCommitment, confirmTransfer, rejectTransfer,
+    removeTransaction, saveSplit, undoImportedCoverage,
   } = model.actions.ledger;
-  const { completeWeeklyCheckIn, markSettled, undoLastSettlement } = model.actions.household;
+  const { markSettled, undoLastSettlement } = model.actions.household;
   const { saveEfficiencyDecision } = model.actions.budget;
   const syncHasError = isSyncProblem(syncStatus);
   const syncLabel = syncChipLabel(syncStatus);
   const hasActivity = summary.monthTransactions.length > 0;
-  const weekIso = weeklyCloseWeekIso(new Date());
-  const weekNumber = weeklyCloseWeekNumber(weekIso);
-  const weeklyRecord = weeklyCloses.find((record) => record.weekIso === weekIso && record.householdId === householdMeta?.id) ?? null;
-  const weeklyCloseState = {
-    weekIso,
-    weekNumber,
-    record: weeklyRecord,
-    streak: weeklyCloseStreak(weeklyCloses, weekIso),
-    accountsCurrent: coverageRows.filter((row) => row.status === "current").length,
-    accountsTotal: coverageRows.length,
-    sortCount: queue.reduce((total, item) => total + item.count, 0),
-    movementCount: summary.movementRows.filter((row) => row.value > 0 || row.delta !== 0).length,
-    opportunityCount: efficiency.topOpportunities.length,
+  const summaryFor = (month: string) => completedMonthSummaries.find((item) => item.month === month);
+  const closeInput = {
+    accounts: data.accounts,
+    members: data.settings.members,
+    records: monthlyCloses.filter((record) => record.householdId === householdMeta?.id),
+    today,
+    firstActivityDate: data.transactions.reduce((first, txn) => (!first || txn.date < first ? txn.date : first), ""),
+    hasActivity: (month: string) => Boolean(summaryFor(month)?.monthTransactions.length),
+    questionCount: (month: string) => (summaryFor(month)?.reviewQueueCount ?? 0) + transferCandidates.length,
   };
+  const monthlyClose = monthlyCloseState({ ...closeInput, selectedMonth: currentMonth });
+  const closing = closingMonth
+    ? { ...closeStateFor(closingMonth, closeInput), nextDate: monthlyClose.nextDate }
+    : null;
   const latestOwnSettlement = auth.status === "signed-in" && householdMeta
     ? [...data.settlements]
         .filter((settlement) => settlement.householdId === householdMeta.id
@@ -477,84 +504,81 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
         .sort((left, right) => left.settledAt.localeCompare(right.settledAt) || left.id.localeCompare(right.id))
         .at(-1)
     : undefined;
+  const openMonthlyClose = () => {
+    setClosingMonth(monthlyClose.month);
+    setMonth(monthlyClose.month);
+    if (window.location.hash !== MONTHLY_CLOSE_HASH) window.history.replaceState(null, "", MONTHLY_CLOSE_HASH);
+  };
+  const closeMonthlyClose = () => {
+    setClosingMonth("");
+    if (window.location.hash === MONTHLY_CLOSE_HASH) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    }
+  };
   useEffect(() => {
-    const weeklyCloseRoute = window.location.hash.startsWith("#weekly-close");
-    if (weeklyCloseRoute) {
+    if (window.location.hash === MONTHLY_CLOSE_HASH) {
       // The deep link is authoritative while the cloud profile is still
       // applying its last-view preference. Without this, a saved Trend/Sort
-      // view can close the weekly route immediately after it opens.
+      // view can close the route immediately after it opens.
       if (view !== "balance") setView("balance");
       setBooksOpen(false);
       setCatchUpOpen(false);
-      setWeeklyCloseOpen(true);
+      if (!closingMonth) openMonthlyClose();
       return;
     }
     if (view !== "balance") {
       setBooksOpen(false);
       setCatchUpOpen(false);
-      setWeeklyCloseOpen(false);
-      setWeeklyReceipt(null);
+      setClosingMonth("");
     }
   }, [setView, view]);
+  useEffect(() => {
+    // An import can land on another month; the close stays on its own.
+    if (closingMonth && currentMonth !== closingMonth) setMonth(closingMonth);
+  }, [closingMonth, currentMonth, setMonth]);
+  useEffect(() => handlePhoneBack(() => {
+    // Close the top dialog, then the open workflow, then return to Balance; only then leave the app.
+    const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+    if (dialog) dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    else if (closingMonth) closeMonthlyClose();
+    else if (booksOpen || catchUpOpen) {
+      setBooksOpen(false);
+      setCatchUpOpen(false);
+    } else if (view !== "balance") setView("balance");
+    else return false;
+    return true;
+  }), [booksOpen, catchUpOpen, closingMonth, setView, view]);
+  useEffect(() => {
+    // The notification is about now, so show Balance rather than wherever Mizan was left.
+    if (!model.phone?.status?.openedFromAlert) return;
+    closeMonthlyClose();
+    setBooksOpen(false);
+    setCatchUpOpen(false);
+    setView("balance");
+  }, [model.phone?.status?.openedFromAlert, setView]);
   const openSettings = (target: SettingsTarget = DEFAULT_SETTINGS_TARGET) =>
     setModal({ kind: "settings", target });
   const openModal = (kind: SimpleModalKind) => setModal({ kind });
   const openImport = (accountId?: string) => setModal({ kind: "import", ...(accountId ? { accountId } : {}) });
-  const openWeeklyClose = () => {
-    const firstIncomplete = firstIncompleteWeeklyCloseStep(weeklyRecord);
-    if (weeklyRecord && weeklyCloseIsClosed(weeklyRecord)) {
-      const committedPlan = weeklyRecord.committedPlanId
-        ? data.efficiencyPlans.find((plan) => plan.id === weeklyRecord.committedPlanId)
-        : undefined;
-      setWeeklyReceipt({
-        weekNumber,
-        sortedCount: weeklyRecord.sortedCount,
-        sortedAmount: 0,
-        statementAdded: 0,
-        accountsCurrent: coverageRows.filter((row) => row.status === "current").length,
-        accountsTotal: coverageRows.length,
-        saveRateBefore: summary.projectedSaveRate,
-        saveRateAfter: summary.projectedSaveRate,
-        committedMonthlySavings: committedPlan?.targetMonthlySavings ?? 0,
-      });
-    } else {
-      setWeeklyReceipt(null);
-    }
-    setWeeklyCloseOpen(true);
-    window.history.replaceState(null, "", `#weekly-close/step-${Math.max(1, firstIncomplete + 1)}`);
-  };
-  const closeWeeklyClose = () => {
-    setWeeklyCloseOpen(false);
-    setWeeklyReceipt(null);
-    if (window.location.hash.startsWith("#weekly-close")) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-  };
-  const persistWeeklyClose = async (stepsCompleted: WeeklyCloseStep[], sortedCount: number, committedPlanId?: string) => {
+  const persistMonthlyClose = async (stepsCompleted: MonthlyCloseStep[], sortedCount: number, committedPlanId?: string) => {
     if (auth.status !== "signed-in" || !householdMeta) throw new Error("An active signed-in household is required.");
-    const nextRecord: WeeklyCloseRecord = {
-      id: weeklyRecord?.id ?? weeklyCloseId(auth.user.uid, weekIso),
+    const nextRecord: MonthlyCloseRecord = {
+      id: closing?.record?.id ?? monthlyCloseId(auth.user.uid, closingMonth),
       householdId: householdMeta.id,
       uid: auth.user.uid,
-      weekIso,
-      closedAt: WEEKLY_CLOSE_STEP_IDS.every((step) => stepsCompleted.includes(step)) ? new Date().toISOString() : "",
+      month: closingMonth,
+      closedAt: stepsCompleted.includes("decide") ? new Date().toISOString() : "",
       stepsCompleted,
       sortedCount,
-      ...(committedPlanId ? { committedPlanId } : weeklyRecord?.committedPlanId ? { committedPlanId: weeklyRecord.committedPlanId } : {}),
+      ...(committedPlanId ? { committedPlanId } : {}),
     };
-    await saveWeeklyClose(nextRecord);
-    setWeeklyCloses((records) => [...records.filter((record) => record.id !== nextRecord.id), nextRecord]);
-    const nextStep = firstIncompleteWeeklyCloseStep(nextRecord);
-    if (nextStep >= 0 && window.location.hash.startsWith("#weekly-close")) {
-      window.history.replaceState(null, "", `#weekly-close/step-${nextStep + 1}`);
-    }
+    await saveMonthlyClose(nextRecord);
+    setMonthlyCloses((records) => [...records.filter((record) => record.id !== nextRecord.id), nextRecord]);
   };
   const goToView = (nextView: View) => {
     setBooksOpen(false);
     setCatchUpOpen(false);
-    setWeeklyCloseOpen(false);
-    setWeeklyReceipt(null);
-    if (window.location.hash.startsWith("#weekly-close")) {
-      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-    }
+    closeMonthlyClose();
     setView(nextView);
   };
   const homeViewProps: HomeViewProps = {
@@ -562,17 +586,16 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
     money,
     percent,
     financialValuesHidden: privacy,
-    lastCheckInAt: householdMeta ? (lastCheckInByHousehold[householdMeta.id] ?? "") : "",
     onOpenSettings: openSettings,
     onOpenImport: () => openImport(),
     onOpenCatchUp: () => setCatchUpOpen(true),
-    weeklyClose: weeklyCloseState,
-    onOpenWeeklyClose: openWeeklyClose,
+    monthlyClose,
+    onOpenMonthlyClose: openMonthlyClose,
+    showSettlement: data.settings.showSettlementOnBalance,
     onReviewQueue: () => {
       setLedgerFilters(EMPTY_LEDGER_FILTERS);
       goToView("sort");
     },
-    onCompleteCheckIn: completeWeeklyCheckIn,
     onMarkSettled: markSettled,
     onUndoLastSettlement: undoLastSettlement,
     canUndoLastSettlement: Boolean(latestOwnSettlement && latestOwnSettlement.amount > 0),
@@ -620,7 +643,10 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
                 value={currentMonth}
                 months={navigationMonths}
                 todayMonth={todayMonth}
-                onChange={setMonth}
+                onChange={(month) => {
+                  closeMonthlyClose();
+                  setMonth(month);
+                }}
               />
               {view === "balance" ? (
                 <BalanceConfidenceChip
@@ -687,6 +713,12 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
         {notice && (
           <Alert tone={/failed|could not|error/i.test(notice) ? "danger" : "success"} live className="workspace-alert">
             {notice}
+            {notice === coverageUndoNotice && (
+              <>{" "}<button type="button" className="link-button" onClick={undoImportedCoverage}>Undo the up-to-date dates</button></>
+            )}
+            {notice === ledgerUndoNotice && (
+              <>{" "}<button type="button" className="link-button" onClick={undoAnnouncedChange}>Undo</button></>
+            )}
           </Alert>
         )}
         {view === "balance" && (
@@ -696,32 +728,23 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
                 members={data.settings.members}
                 transactions={data.transactions}
                 summary={summary}
-                money={money}
-                financialValuesHidden={privacy}
+                textFills={model.phone?.reading?.fills(currentMonth)}
+                onUseTexts={model.actions.ledger.addTexts}
                 onOpenImport={openImport}
                 onConfirmCoverage={model.actions.ledger.confirmImportedAccountCoverage}
               />
-            : weeklyCloseOpen
-              ? weeklyReceipt
-                ? <WeeklyReceipt
-                    {...weeklyReceipt}
-                    money={money}
-                    percent={percent}
-                    financialValuesHidden={privacy}
-                    solo={data.settings.members.length === 1}
-                    onBack={closeWeeklyClose}
-                  />
-                : <WeeklyClose
-                    weekNumber={weekNumber}
-                    record={weeklyRecord}
-                    initialStep={Math.max(0, firstIncompleteWeeklyCloseStep(weeklyRecord))}
+            : closing && currentMonth === closingMonth
+              ? <MonthlyClose
+                    key={closingMonth}
+                    state={closing}
+                    home={homeViewProps}
                     catchUpProps={{
                       accounts: data.accounts,
                       members: data.settings.members,
                       transactions: data.transactions,
                       summary,
-                      money,
-                      financialValuesHidden: privacy,
+                      textFills: model.phone?.reading?.fills(closingMonth),
+                      onUseTexts: model.actions.ledger.addTexts,
                       onOpenImport: openImport,
                       onConfirmCoverage: model.actions.ledger.confirmImportedAccountCoverage,
                     }}
@@ -743,20 +766,35 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
                       onRejectTransfer: rejectTransfer,
                       onUndo: undoLastLedgerChange,
                     }}
-                    summary={summary}
-                    efficiency={efficiency}
-                    existingPlan={efficiency.topOpportunities[0]?.planId
-                      ? data.efficiencyPlans.find((plan) => plan.id === efficiency.topOpportunities[0]!.planId)
-                      : undefined}
-                    money={money}
+                    phone={model.phone?.reading}
+                    onOpenPhone={() => openModal("phone")}
+                    plans={data.efficiencyPlans}
                     onSaveEfficiencyDecision={saveEfficiencyDecision}
-                    onStepAnswered={persistWeeklyClose}
-                    onComplete={(receipt) => setWeeklyReceipt(receipt)}
-                    onBack={closeWeeklyClose}
+                    onAnswer={persistMonthlyClose}
+                    onBack={closeMonthlyClose}
                   />
               : booksOpen
               ? <BooksView {...homeViewProps} onBack={() => setBooksOpen(false)} />
-              : <BalanceView {...homeViewProps} onOpenBooks={() => setBooksOpen(true)} />
+              : (
+                <BalanceView
+                  {...homeViewProps}
+                  phone={model.phone}
+                  onOpenPhone={() => openModal("phone")}
+                  cash={{
+                    cash: model.cash,
+                    householdCurrency: data.settings.currency,
+                    money,
+                    currencyMoney: model.derived.exactMoney,
+                    hidden: privacy,
+                    onOpen: (task) => setModal({ kind: "cash", task }),
+                    onKept: (row) => model.actions.ledger.cashIn({
+                      date: row.date, currency: data.settings.currency, received: row.amount, paid: row.amount, sources: [row],
+                    }),
+                    onSpent: model.actions.ledger.cashWasSpent,
+                  }}
+                  onOpenBooks={() => setBooksOpen(true)}
+                />
+              )
         )}
         {view === "sort" && (
           <SortView
@@ -832,9 +870,9 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
 }
 
 function WorkspaceModals({ model }: { model: AppPresentationModel }) {
-  const { data, setData, privacy, setView, setLedgerFilters } = model.session;
+  const { data, setData, privacy, view, setView, setLedgerFilters } = model.session;
   const {
-    todayMonth, currentMonth, summary, money, currencyMoney, transactionMoney,
+    today, todayMonth, currentMonth, summary, money, currencyMoney, transactionMoney,
   } = model.derived;
   const {
     modal, setModal, csvFile, setCsvFile, statementTable, setStatementTable, statementAccountId, setStatementAccountId,
@@ -843,7 +881,8 @@ function WorkspaceModals({ model }: { model: AppPresentationModel }) {
     efficiencyVerification, setEfficiencyVerification,
   } = model.ui;
   const {
-    importStatements, mapStatementTable, ingestTransactions, confirmImportedAccountCoverage, addManual,
+    importStatements, mapStatementTable, ingestTransactions, importHeldRows, confirmImportedAccountCoverage,
+    undoImportedCoverage, addManual,
     saveSplit, clearSplit, recordIncomeReceipts, removeIncomeConfirmation, unlinkIncomeEvidence,
     saveSharedContribution, removeSharedContribution,
   } = model.actions.ledger;
@@ -862,12 +901,19 @@ function WorkspaceModals({ model }: { model: AppPresentationModel }) {
             setCsvFile(file);
           }}
           onMapStatement={mapStatementTable}
+          // From Balance the import is one step of closing the month: go back to it, not to the whole queue.
+          reviewLabel={view === "balance" ? "Continue" : undefined}
           onReview={() => {
             setModal(null);
+            if (view === "balance") return;
             setLedgerFilters(EMPTY_LEDGER_FILTERS);
             setView("sort");
           }}
           onConfirmCoverage={confirmImportedAccountCoverage}
+          onUndoCoverage={undoImportedCoverage}
+          onImportHeld={importHeldRows}
+          householdCurrency={data.settings.currency}
+          fxRates={data.settings.fxRates}
           scopedAccountId={modal.accountId}
           scopedAccountLabel={data.accounts.find((account) => account.id === modal.accountId)?.label}
           onClose={() => setModal(null)}
@@ -881,12 +927,10 @@ function WorkspaceModals({ model }: { model: AppPresentationModel }) {
           presets={data.settings.csvPresets}
           formatAmount={(transaction) =>
             `${transaction.direction === "credit" && !privacy ? "+" : ""}${transactionMoney(transaction, transaction.amount)}`}
-          onImport={(transactions, skipped) => ingestTransactions(
-            transactions,
-            [],
-            skipped ? [`${skipped} CSV row${skipped === 1 ? "" : "s"} skipped.`] : [],
-            statementAccountId,
-          )}
+          onImport={(transactions, skipped) => ingestTransactions(transactions, {
+            notes: skipped ? [`${skipped} CSV row${skipped === 1 ? "" : "s"} skipped.`] : [],
+            scopedAccountId: statementAccountId,
+          })}
           onSavePreset={(signature, mapping) =>
             setData((previous) => ({
               ...previous,
@@ -900,6 +944,33 @@ function WorkspaceModals({ model }: { model: AppPresentationModel }) {
           }}
         />
       )}
+      {modal?.kind === "cash" && (
+        <CashModal
+          task={modal.task}
+          rows={model.cash.rows}
+          members={data.settings.members}
+          customCategories={data.settings.customCategories}
+          householdCurrency={data.settings.currency}
+          money={money}
+          currencyMoney={model.derived.exactMoney}
+          today={today}
+          onCashIn={model.actions.ledger.cashIn}
+          onCounted={model.actions.ledger.cashCounted}
+          onCashBack={model.actions.ledger.cashBack}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal?.kind === "phone" && model.phone && (
+        <PhoneModal
+          phone={model.phone}
+          accounts={data.accounts}
+          money={money}
+          currencyMoney={model.derived.exactMoney}
+          hidden={privacy}
+          onLink={model.actions.budget.linkPhoneAccount}
+          onClose={() => setModal(null)}
+        />
+      )}
       {modal?.kind === "manual" && (
         <ManualModal
           accounts={data.accounts}
@@ -908,6 +979,7 @@ function WorkspaceModals({ model }: { model: AppPresentationModel }) {
           counterparties={data.settings.counterparties}
           assetHoldings={data.assetHoldings}
           onAdd={addManual}
+          onForeignCash={() => setModal({ kind: "cash", task: { task: "in" } })}
           onClose={() => setModal(null)}
         />
       )}

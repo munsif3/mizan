@@ -47,7 +47,7 @@ import type {
 } from "../domain/types";
 import { legacyCategory, legacyMemberIds, legacyMembers } from "./legacy";
 
-const SCHEMA_VERSION = 19 as const;
+const SCHEMA_VERSION = 20 as const;
 
 const MOVEMENT_KINDS = new Set<MovementKind>(MOVEMENT_OPTIONS.map((option) => option.kind));
 const ASSET_TYPES = new Set<AssetType>([
@@ -82,6 +82,7 @@ export function emptyData(): AppData {
       csvPresets: {},
       counterparties: [],
       customCategories: [],
+      showSettlementOnBalance: true,
     },
   };
 }
@@ -287,6 +288,7 @@ function asTransaction(value: unknown, splits: Record<string, unknown>, sourceVe
     ? raw.linkedTransferId
     : undefined;
   const investmentAmount = Math.min(amount, Math.max(0, Number(raw.investmentAmount) || 0)) || undefined;
+  const pocketAmount = typeof raw.pocketAmount === "number" && Number.isFinite(raw.pocketAmount) ? raw.pocketAmount : undefined;
   const rejectedTransferIds = Array.isArray(raw.rejectedTransferIds)
     ? [...new Set(raw.rejectedTransferIds.map(String).filter((candidate) => candidate && candidate !== id))]
     : [];
@@ -312,6 +314,7 @@ function asTransaction(value: unknown, splits: Record<string, unknown>, sourceVe
     ...(holdingId ? { holdingId } : {}),
     ...(commitmentId ? { commitmentId } : {}),
     ...(investmentAmount ? { investmentAmount } : {}),
+    ...(pocketAmount !== undefined ? { pocketAmount } : {}),
     ...(linkedTransferId ? { linkedTransferId } : {}),
     ...(rejectedTransferIds.length ? { rejectedTransferIds } : {}),
     ...(split ? { split } : {}),
@@ -860,6 +863,7 @@ export function migrate(raw: unknown): AppData {
     if (!next.holdingId || !holdingIds.has(next.holdingId)) {
       delete next.holdingId;
       delete next.investmentAmount;
+      if (next.pocketAmount) delete next.pocketAmount;
     }
     if (!next.commitmentId || !fixedCostIds.has(next.commitmentId)) delete next.commitmentId;
     if (!next.linkedTransferId || !importedTransactionIds.has(next.linkedTransferId)) delete next.linkedTransferId;
@@ -920,6 +924,7 @@ export function migrate(raw: unknown): AppData {
       csvPresets: asCsvPresets(settingsRaw.csvPresets),
       counterparties: asList(settingsRaw.counterparties, asCounterparty),
       customCategories: asList(settingsRaw.customCategories, asCustomCategory),
+      showSettlementOnBalance: settingsRaw.showSettlementOnBalance !== false,
     },
   };
 }

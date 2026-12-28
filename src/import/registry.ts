@@ -3,7 +3,7 @@ import type { StatementParser } from "./types";
 // To support a new bank, implement StatementParser (see ./types) and add it
 // here — that's the whole extension point. Generic CSV is handled separately
 // (see ./csv + ui/CsvImportModal) because it needs an interactive column-mapping
-// step that doesn't fit the file-in/transactions-out parser contract.
+// step that doesn't fit the file-in/statement-out parser contract.
 // Keep bank-specific parsing code out of the everyday dashboard bundle. In
 // particular, PDF.js is large and is only useful after someone selects a PDF.
 const ntbHtmlParser: StatementParser = {

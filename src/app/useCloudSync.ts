@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import type { AppData, Settlement, WeeklyClose } from "../domain/types";
+import type { AppData, Settlement, MonthlyClose } from "../domain/types";
 import { saveAuthoritativeData, type DataRepository } from "../storage/repository";
 import { sync, type SyncState } from "./syncState";
 
@@ -45,7 +45,7 @@ export function useCloudSync({
   const saveTimer = useRef<number | null>(null);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const settlementQueue = useRef<Promise<void>>(Promise.resolve());
-  const weeklyCloseQueue = useRef<Promise<void>>(Promise.resolve());
+  const monthlyCloseQueue = useRef<Promise<void>>(Promise.resolve());
   const saveVersion = useRef(0);
   const completedSaveVersion = useRef(0);
   const repositoryRef = useRef<DataRepository | null>(null);
@@ -246,19 +246,19 @@ export function useCloudSync({
     await operation;
   }
 
-  const saveWeeklyClose = useCallback(async (record: WeeklyClose): Promise<void> => {
+  const saveMonthlyClose = useCallback(async (record: MonthlyClose): Promise<void> => {
     const activeRepository = repositoryRef.current;
-    if (!activeRepository?.saveWeeklyClose) throw new Error("The active household cannot save weekly close records.");
-    setSyncStatus(sync.syncing("Saving weekly close"));
-    const queued = weeklyCloseQueue.current
+    if (!activeRepository?.saveMonthlyClose) throw new Error("The active household cannot save monthly close records.");
+    setSyncStatus(sync.syncing("Saving monthly close"));
+    const queued = monthlyCloseQueue.current
       .catch(() => undefined)
-      .then(() => activeRepository.saveWeeklyClose!(record));
-    weeklyCloseQueue.current = queued;
+      .then(() => activeRepository.saveMonthlyClose!(record));
+    monthlyCloseQueue.current = queued;
     try {
       await queued;
-      if (repositoryRef.current === activeRepository) setSyncStatus(sync.synced("Weekly close saved"));
+      if (repositoryRef.current === activeRepository) setSyncStatus(sync.synced("Monthly close saved"));
     } catch (error) {
-      if (repositoryRef.current === activeRepository) setSyncStatus(sync.error(`Weekly close save failed: ${(error as Error).message}`));
+      if (repositoryRef.current === activeRepository) setSyncStatus(sync.error(`Monthly close save failed: ${(error as Error).message}`));
       throw error;
     }
   }, [setSyncStatus]);
@@ -300,7 +300,7 @@ export function useCloudSync({
     flushPendingAutosave,
     cancelPendingAutosave,
     saveAuthoritativeSnapshot,
-    saveWeeklyClose,
+    saveMonthlyClose,
     saveSettlement,
   };
 }

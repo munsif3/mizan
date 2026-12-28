@@ -1,0 +1,8 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+# Which Mizan this build opens, and its signing key. Personal to one household.
+mizan.properties
+*.jks
+*.keystore

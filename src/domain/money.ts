@@ -79,14 +79,24 @@ export function resolveIncomeCurrency({
  * household locale; falls back gracefully if the currency code is unknown.
  */
 export function formatMoney(value: number, { currency, locale }: CurrencySettings): string {
-  const rounded = Math.round(Number(value) || 0);
+  return formatAmount(Math.round(Number(value) || 0), { currency, locale }, 0);
+}
+
+/** The same style with cents when there are any: for cash being counted and amounts quoted from a text. */
+export function formatExactMoney(value: number, settings: CurrencySettings): string {
+  const cents = Math.round((Number(value) || 0) * 100);
+  return formatAmount(cents / 100, settings, cents % 100 === 0 ? 0 : 2);
+}
+
+function formatAmount(rounded: number, { currency, locale }: CurrencySettings, digits: number): string {
   const code = normalizeCurrency(currency);
   try {
     return new Intl.NumberFormat(locale || undefined, {
       style: "currency",
       currency: code,
       currencyDisplay: "code",
-      maximumFractionDigits: 0,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(rounded);
   } catch {
     // Unknown/invalid currency code — keep it readable rather than throwing.
