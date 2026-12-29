@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { categoryInfo } from "../domain/categories";
 import { monthLabel, monthOf } from "../domain/dates";
 import { matchingKey } from "../domain/rules";
 import { needsClassificationReview, netAmount, type ReviewItem } from "../domain/summary";
 import type { TransferCandidate } from "../domain/transfers";
 import type { Account, CategoryKey, Member, MerchantRule, Split, Transaction } from "../domain/types";
-import { Button, MoneyValue } from "./bits";
+import { Button, IconButton, MoneyValue } from "./bits";
 
 type SortBeneficiary = "household" | `member:${string}`;
 
@@ -105,23 +105,50 @@ function ruleFor(category: CategoryKey, beneficiary: SortBeneficiary, solo: bool
   };
 }
 
+/** Which pair is on screen. The key keeps it there when a sync adds or removes others. */
+interface PairPlace {
+  key: string;
+  index: number;
+}
+
+function pairKey(pair: TransferCandidate): string {
+  return `${pair.debit.id}|${pair.credit.id}`;
+}
+
 function TransferReview({
   pair,
+  index,
+  count,
   money,
   financialValuesHidden,
+  canUndo,
+  onMove,
   onConfirm,
   onReject,
+  onUndo,
 }: {
   pair: TransferCandidate;
+  index: number;
+  count: number;
   money: (value: number) => string;
   financialValuesHidden: boolean;
+  canUndo: boolean;
+  onMove: (step: 1 | -1) => void;
   onConfirm: () => void;
   onReject: () => void;
+  onUndo: () => void;
 }) {
   const month = monthLabel(monthOf(pair.debit.date));
   const distance = pair.daysApart === 0 ? "same day" : `${pair.daysApart} day${pair.daysApart === 1 ? "" : "s"} apart`;
   return (
     <article className="sort-card sort-transfer-card">
+      {count > 1 && (
+        <div className="sort-transfer-nav" role="group" aria-label="Move between questions">
+          <span aria-live="polite">{index + 1} of {count}</span>
+          <IconButton label="Previous question" icon={ChevronLeft} disabled={index === 0} onClick={() => onMove(-1)} />
+          <IconButton label="Next question" icon={ChevronRight} disabled={index === count - 1} onClick={() => onMove(1)} />
+        </div>
+      )}
       <h2>Looks like your own money moving</h2>
       <div className="sort-transfer-legs">
         <div className="sort-transfer-leg">
@@ -140,6 +167,7 @@ function TransferReview({
       <div className="sort-transfer-actions">
         <Button variant="primary" onClick={onConfirm}>Yes, one transfer</Button>
         <Button variant="secondary" onClick={onReject}>No, two separate things</Button>
+        {canUndo && <Button variant="ghost" onClick={onUndo}>Undo last</Button>}
       </div>
       <p className="sort-footnote">You are only asked once about this pair.</p>
     </article>
@@ -217,7 +245,34 @@ export function SortView({
   const [allCharges, setAllCharges] = useState(false);
   const [selectedBeneficiary, setSelectedBeneficiary] = useState<SortBeneficiary>("household");
   const [initialQueueCount, setInitialQueueCount] = useState(queue.length);
+  const [pairPlace, setPairPlace] = useState<PairPlace>({ key: "", index: 0 });
+  const [answeredPair, setAnsweredPair] = useState<PairPlace | null>(null);
   const memberKeys = useMemo(() => memberKeyLabels(members), [members]);
+  // An answered pair leaves the list, so the same position is then the next question.
+  const pairCount = transferCandidates.length;
+  const keptIndex = transferCandidates.findIndex((candidate) => pairKey(candidate) === pairPlace.key);
+  const pairIndex = keptIndex >= 0 ? keptIndex : Math.max(0, Math.min(pairPlace.index, pairCount - 1));
+  const pair = transferCandidates[pairIndex];
+  const shownPairKey = pair ? pairKey(pair) : "";
+
+  const movePair = (step: 1 | -1) => {
+    const index = pairIndex + step;
+    const next = transferCandidates[index];
+    if (next) setPairPlace({ key: pairKey(next), index });
+  };
+
+  const answerPair = (answer: (debitId: string, creditId: string) => void) => {
+    if (!pair) return;
+    setAnsweredPair({ key: shownPairKey, index: pairIndex });
+    answer(pair.debit.id, pair.credit.id);
+  };
+
+  /** Undoing an answer brings its question back into view, not just back into the list. */
+  const undo = () => {
+    if (answeredPair) setPairPlace(answeredPair);
+    setAnsweredPair(null);
+    onUndo();
+  };
   const pendingMerchants = useMemo(
     () => queue.filter((item) => !skipped.has(item.merchant)),
     [queue, skipped],
@@ -273,6 +328,10 @@ export function SortView({
   };
 
   useEffect(() => {
+    if (shownPairKey) setPairPlace({ key: shownPairKey, index: pairIndex });
+  }, [pairIndex, shownPairKey]);
+
+  useEffect(() => {
     if (queue.length > initialQueueCount) setInitialQueueCount(queue.length);
   }, [initialQueueCount, queue.length]);
 
@@ -292,11 +351,17 @@ export function SortView({
       if (event.metaKey || event.ctrlKey) {
         if (event.key.toLowerCase() === "z") {
           event.preventDefault();
-          onUndo();
+          undo();
         }
         return;
       }
-      if (transferCandidates.length > 0 || !current) return;
+      if (pairCount > 0) {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        movePair(event.key === "ArrowLeft" ? -1 : 1);
+        return;
+      }
+      if (!current) return;
       if (event.key >= "1" && event.key <= "6") {
         event.preventDefault();
         setSelectedCategory(CATEGORY_CHOICES[Number(event.key) - 1]!.key);
@@ -329,7 +394,7 @@ export function SortView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [current, currentCharge, memberKeys, members, onCategorizeMerchant, onCategorizeMerchants, onSaveSplit, onUndo, rememberedSplit, selectedBeneficiary, selectedCategory, solo, transferCandidates.length]);
+  }, [answeredPair, current, currentCharge, memberKeys, members, onCategorizeMerchant, onCategorizeMerchants, onSaveSplit, onUndo, pairIndex, rememberedSplit, selectedBeneficiary, selectedCategory, solo, transferCandidates]);
 
   const commit = (category: CategoryKey | null = selectedCategory, useBatch = false) => {
     if (!current || !category) return;
@@ -353,7 +418,7 @@ export function SortView({
   return (
     <div className="sort-view">
       <header className="page-header">
-        <h1>{transferCandidates.length ? "One thing to check" : remainingCount ? `${remainingCount} left to sort` : "All sorted"}</h1>
+        <h1>{pairCount > 1 ? `${pairCount} things to check` : pairCount ? "One thing to check" : remainingCount ? `${remainingCount} left to sort` : "All sorted"}</h1>
         {completedCount > 0 && remainingCount > 0 && (
           <div className="sort-progress" role="img" aria-label={`${completedCount} of ${progressTotal} merchants sorted`}>
             <span style={{ width: `${progressPercent}%` }} />
@@ -361,13 +426,18 @@ export function SortView({
         )}
       </header>
 
-      {transferCandidates[0] ? (
+      {pair ? (
         <TransferReview
-          pair={transferCandidates[0]}
+          pair={pair}
+          index={pairIndex}
+          count={pairCount}
           money={money}
           financialValuesHidden={financialValuesHidden}
-          onConfirm={() => onConfirmTransfer(transferCandidates[0]!.debit.id, transferCandidates[0]!.credit.id)}
-          onReject={() => onRejectTransfer(transferCandidates[0]!.debit.id, transferCandidates[0]!.credit.id)}
+          canUndo={Boolean(undoLabel)}
+          onMove={movePair}
+          onConfirm={() => answerPair(onConfirmTransfer)}
+          onReject={() => answerPair(onRejectTransfer)}
+          onUndo={undo}
         />
       ) : current ? (
         <article className="sort-card">
@@ -450,7 +520,7 @@ export function SortView({
           <div className="sort-card-actions">
             <Button variant="primary" disabled={!selectedCategory} onClick={() => commit()}>Sort it</Button>
             <Button variant="secondary" onClick={skip}>Skip</Button>
-            {undoLabel && <Button variant="ghost" onClick={onUndo}>Undo last</Button>}
+            {undoLabel && <Button variant="ghost" onClick={undo}>Undo last</Button>}
           </div>
         </article>
       ) : (

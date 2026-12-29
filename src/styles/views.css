@@ -254,6 +254,14 @@
 
 .sort-transfer-card { gap: 16px; }
 
+.sort-transfer-nav { display: flex; align-items: center; gap: 8px; }
+
+.sort-transfer-nav .icon-btn { background: var(--ql-sunken); }
+
+.sort-transfer-nav .icon-btn:hover:not(:disabled) { background: var(--ql-hover-surface); }
+
+.sort-transfer-nav > span { flex: 1; color: var(--ql-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+
 .sort-transfer-legs { display: grid; gap: 11px; }
 
 .sort-transfer-leg {

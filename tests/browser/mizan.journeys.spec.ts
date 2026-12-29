@@ -767,6 +767,70 @@ test("fills last month from bank texts when the household starts with no account
   }
 });
 
+test("counts the transfers to check and lets each answer be taken back", async ({ page }, testInfo) => {
+  await setupSoloHousehold(page, testInfo);
+  await addAccounts(page, [{ label: "Everyday Checking" }, { label: "Savings" }]);
+  await openView(page, "Ledger");
+  await activate(page.locator(".page-actions").getByRole("button", { name: "Import activity" }));
+  await activate(page.getByRole("dialog", { name: "Import" }).getByRole("tab", { name: "CSV export" }));
+  const amounts = ["3000.00", "2000.00", "1000.00"];
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "transfers.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "Date,Description,Debit,Credit,Account",
+      ...amounts.flatMap((amount) => [
+        `${dayFirst(todayIso())},MOVED OUT ${amount},${amount},,Everyday Checking`,
+        `${dayFirst(todayIso())},MOVED IN ${amount},,${amount},Savings`,
+      ]),
+    ].join("\n")),
+  });
+  const csvDialog = page.getByRole("dialog", { name: "Import CSV" });
+  await activate(csvDialog.getByRole("button", { name: /^Import 6 transactions/ }));
+  await activate(csvDialog.getByRole("button", { name: "Close", exact: true }));
+  await waitForCloudSave(page);
+
+  await openView(page, "Sort");
+  const card = page.locator(".sort-transfer-card");
+  const heading = page.getByRole("heading", { level: 1 });
+  const next = page.getByRole("button", { name: "Next question" });
+  const previous = page.getByRole("button", { name: "Previous question" });
+  await expect(heading).toHaveText("3 things to check");
+  await expect(card).toContainText("1 of 3");
+  await expect(card).toContainText("MOVED OUT 3000.00");
+  await expect(previous).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath("transfers-to-check.png") });
+
+  await activate(next);
+  await activate(next);
+  await expect(card).toContainText("MOVED OUT 1000.00");
+  await expect(next).toBeDisabled();
+  await activate(previous);
+  await expect(card).toContainText("2 of 3");
+  await expect(card).toContainText("MOVED OUT 2000.00");
+
+  await activate(card.getByRole("button", { name: "No, two separate things" }));
+  await expect(heading).toHaveText("2 things to check");
+  await expect(card).toContainText("MOVED OUT 1000.00");
+  await waitForCloudSave(page);
+  await activate(card.getByRole("button", { name: "Undo last" }));
+  await expect(heading).toHaveText("3 things to check");
+  await expect(card).toContainText("MOVED OUT 2000.00");
+  await waitForCloudSave(page);
+
+  await page.reload();
+  await waitForWorkspace(page);
+  await openView(page, "Sort");
+  await expect(heading).toHaveText("3 things to check");
+
+  const problems: string[] = [];
+  for (const width of [320, 384, 820, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const scale of [1, 1.5, 2]) {
+      for (const problem of await overflowAt(page, scale)) problems.push(`${width}px, text x${scale}: ${problem}`);
+    }
+  }
+  expect(problems).toEqual([]);
+});
+
 test("fits every screen width with the phone's text enlarged", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.startsWith("mobile-light"), "The widths are set here, so one project is enough.");
   await setupSoloHousehold(page, testInfo);

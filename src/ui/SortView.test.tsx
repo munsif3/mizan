@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { reviewQueue } from "../domain/summary";
@@ -121,6 +121,109 @@ describe("SortView", () => {
     expect(container.textContent).not.toContain("UNKNOWN SHOP");
     await act(async () => container?.querySelector<HTMLButtonElement>("button")?.click());
     expect(onConfirmTransfer).toHaveBeenCalledWith("debit", "credit");
+  });
+
+  describe("with several transfers to check", () => {
+    const pairOf = (name: string) => ({
+      debit: row(`${name}-out`, `${name} OUT`),
+      credit: row(`${name}-in`, `${name} IN`, { direction: "credit", kind: "account_credit", account: "Joint" }),
+      daysApart: 0,
+    });
+    const answers: string[] = [];
+    let sync: (names: string[]) => void = () => {};
+
+    /** Answers and undo change the list in the same update, as the app does. */
+    function Household({ names }: { names: string[] }) {
+      const [pairs, setPairs] = useState(() => names.map(pairOf));
+      const [before, setBefore] = useState<typeof pairs | null>(null);
+      sync = (next) => setPairs(next.map(pairOf));
+      const answer = (word: string) => (debitId: string) => {
+        answers.push(`${word} ${debitId}`);
+        setBefore(pairs);
+        setPairs(pairs.filter((pair) => pair.debit.id !== debitId));
+      };
+      return (
+        <SortView
+          queue={[]}
+          transferCandidates={pairs}
+          members={members}
+          money={(value) => `LKR ${value}`}
+          undoLabel={before ? "Answer" : ""}
+          onCategorizeMerchant={vi.fn()}
+          onCategorizeMerchants={vi.fn()}
+          onSaveSplit={vi.fn()}
+          onAdjustSplit={vi.fn()}
+          onConfirmTransfer={answer("yes")}
+          onRejectTransfer={answer("no")}
+          onUndo={() => {
+            if (before) setPairs(before);
+            setBefore(null);
+          }}
+        />
+      );
+    }
+
+    async function start(names: string[]) {
+      answers.length = 0;
+      container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => root?.render(<Household names={names} />));
+    }
+
+    const button = (name: string) => [...container!.querySelectorAll<HTMLButtonElement>("button")]
+      .find((item) => (item.getAttribute("aria-label") ?? item.textContent) === name)!;
+    const press = (name: string) => act(async () => button(name).click());
+    const shown = () => [
+      container!.querySelector("h1")!.textContent,
+      container!.querySelector(".sort-transfer-nav > span")?.textContent ?? "",
+      container!.querySelector(".sort-transfer-leg small")!.textContent!.replace(/^.*\u201C(.*) OUT.*$/, "$1"),
+    ];
+
+    it("says how many there are and moves both ways without answering", async () => {
+      await start(["ONE", "TWO", "THREE"]);
+      expect(shown()).toEqual(["3 things to check", "1 of 3", "ONE"]);
+      expect(button("Previous question").disabled).toBe(true);
+
+      await press("Next question");
+      await press("Next question");
+      expect(shown()).toEqual(["3 things to check", "3 of 3", "THREE"]);
+      expect(button("Next question").disabled).toBe(true);
+
+      await press("Previous question");
+      expect(shown()).toEqual(["3 things to check", "2 of 3", "TWO"]);
+      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" })));
+      expect(shown()).toEqual(["3 things to check", "1 of 3", "ONE"]);
+      expect(answers).toEqual([]);
+    });
+
+    it("answers the pair on screen, moves to the next, and undo brings it back", async () => {
+      await start(["ONE", "TWO", "THREE"]);
+      await press("Next question");
+      await press("No, two separate things");
+      expect(answers).toEqual(["no TWO-out"]);
+      expect(shown()).toEqual(["2 things to check", "2 of 2", "THREE"]);
+
+      await press("Previous question");
+      await press("Undo last");
+      expect(shown()).toEqual(["3 things to check", "2 of 3", "TWO"]);
+      expect(button("Undo last")).toBeUndefined();
+
+      await press("Yes, one transfer");
+      await press("Yes, one transfer");
+      expect(answers).toEqual(["no TWO-out", "yes TWO-out", "yes THREE-out"]);
+      expect(shown()).toEqual(["One thing to check", "", "ONE"]);
+    });
+
+    it("keeps the same pair on screen when another device answers an earlier one", async () => {
+      await start(["ONE", "TWO", "THREE"]);
+      await press("Next question");
+      await act(async () => sync(["TWO", "THREE"]));
+      expect(shown()).toEqual(["2 things to check", "1 of 2", "TWO"]);
+
+      await act(async () => sync(["TWO"]));
+      expect(shown()).toEqual(["One thing to check", "", "TWO"]);
+    });
   });
 
   it("offers a remembered ratio and reconciles the current charge exactly", async () => {

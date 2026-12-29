@@ -767,6 +767,8 @@ export default function App() {
   }
 
   function rejectTransfer(debitId: string, creditId: string) {
+    const debit = data.transactions.find((txn) => txn.id === debitId);
+    rememberUndo(`Answer${debit ? ` for ${debit.description}` : ""}`);
     setData((previous) => transitionRejectTransfer(previous, debitId, creditId));
   }
 
