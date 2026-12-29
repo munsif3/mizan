@@ -48,8 +48,11 @@ const REFUSED = /permission|insufficient|access/i;
 const SAVE_DELAY = 250;
 const FIRST_RETRY = 30_000;
 const LAST_RETRY = 15 * 60_000;
-/** Firestore can report a healthy connection as lost for a moment while it opens. */
-const LOST_DELAY = 1_500;
+/**
+ * On a slow connection Firestore takes seconds to open its live link, and says until then that it
+ * has not heard from the cloud. This is as long as it waits itself before calling that a failure.
+ */
+const LOST_DELAY = 10_000;
 /** Losing this many races in a row to other devices means something else is wrong. */
 const MAX_RACES = 6;
 

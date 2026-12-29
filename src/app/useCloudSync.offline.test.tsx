@@ -104,7 +104,7 @@ class Person {
   }
   async online(yes: boolean) {
     await act(async () => connect(this.db, yes));
-    await this.wait(2_000);
+    await this.wait(11_000);
   }
   async choose(choice: "keep-local" | "keep-remote") {
     await act(async () => this.sync.resolveConflict(choice));
@@ -212,6 +212,25 @@ describe("working without the internet", () => {
     expect(alex.conflict).toMatchObject({ records: [{ collection: "transactions", id: "a" }] });
     await alex.choose("keep-local");
     expect(find(await cloud(), "a")?.category).toBe("food");
+  });
+
+  it("says nothing about a connection that is only slow to open or briefly lost", async () => {
+    const alex = await person("alex");
+    await alex.close();
+    connect(alex.db, false);
+    alex.states.length = 0;
+    await alex.open();
+    await alex.wait(7_000);
+    await act(async () => connect(alex.db, true));
+    await alex.wait(11_000);
+    await act(async () => connect(alex.db, false));
+    await alex.wait(7_000);
+    await act(async () => connect(alex.db, true));
+    await alex.wait(11_000);
+    expect(alex.states.map(({ kind }) => kind)).not.toContain("offline");
+    expect(alex.status.kind).toBe("synced");
+    await alex.online(false);
+    expect(alex.status.kind).toBe("offline");
   });
 
   it("lets an edit be undone offline without it returning from the copy", async () => {
