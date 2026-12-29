@@ -244,6 +244,22 @@
 
 .sort-charge-row .money-value { flex: none; color: var(--ql-text); }
 
+.sort-view h1:focus { outline: none; }
+
+.sort-checked {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 12px 16px;
+  border-radius: var(--ql-radius-control);
+  background: var(--ql-success-surface);
+  color: var(--ql-success);
+  font-weight: 600;
+}
+
+.sort-checked svg { flex: none; }
+
 .sort-transfer-card { gap: 16px; }
 
 .sort-transfer-nav { display: flex; align-items: center; gap: 8px; }

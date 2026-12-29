@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { categoryInfo } from "../domain/categories";
 import { monthLabel, monthOf } from "../domain/dates";
 import { matchingKey } from "../domain/rules";
@@ -119,6 +119,7 @@ function TransferReview({
   pair,
   index,
   count,
+  answered,
   money,
   financialValuesHidden,
   canUndo,
@@ -130,6 +131,8 @@ function TransferReview({
   pair: TransferCandidate;
   index: number;
   count: number;
+  /** Answered since Sort was opened, so the count climbs to its end instead of shrinking. */
+  answered: number;
   money: (value: number) => string;
   financialValuesHidden: boolean;
   canUndo: boolean;
@@ -142,11 +145,15 @@ function TransferReview({
   const distance = pair.daysApart === 0 ? "same day" : `${pair.daysApart} day${pair.daysApart === 1 ? "" : "s"} apart`;
   return (
     <article className="sort-card sort-transfer-card">
-      {count > 1 && (
+      {answered + count > 1 && (
         <div className="sort-transfer-nav" role="group" aria-label="Move between questions">
-          <span aria-live="polite">{index + 1} of {count}</span>
-          <IconButton label="Previous question" icon={ChevronLeft} disabled={index === 0} onClick={() => onMove(-1)} />
-          <IconButton label="Next question" icon={ChevronRight} disabled={index === count - 1} onClick={() => onMove(1)} />
+          <span aria-live="polite">{answered + index + 1} of {answered + count}</span>
+          {count > 1 && (
+            <>
+              <IconButton label="Previous question" icon={ChevronLeft} disabled={index === 0} onClick={() => onMove(-1)} />
+              <IconButton label="Next question" icon={ChevronRight} disabled={index === count - 1} onClick={() => onMove(1)} />
+            </>
+          )}
         </div>
       )}
       <h2>{pair.reversal ? "Looks like a charge that was cancelled" : "Looks like your own money moving"}</h2>
@@ -252,6 +259,8 @@ export function SortView({
   const [initialQueueCount, setInitialQueueCount] = useState(queue.length);
   const [pairPlace, setPairPlace] = useState<PairPlace>({ key: "", index: 0 });
   const [answeredPair, setAnsweredPair] = useState<PairPlace | null>(null);
+  const [answeredCount, setAnsweredCount] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
   const memberKeys = useMemo(() => memberKeyLabels(members), [members]);
   // An answered pair leaves the list, so the same position is then the next question.
   const pairCount = transferCandidates.length;
@@ -269,14 +278,26 @@ export function SortView({
   const answerPair = (answer: (debitId: string, creditId: string) => void) => {
     if (!pair) return;
     setAnsweredPair({ key: shownPairKey, index: pairIndex });
+    setAnsweredCount((count) => count + 1);
     answer(pair.debit.id, pair.credit.id);
+    // The next question reuses these buttons, and one left focused looks already chosen.
+    heading.current?.focus();
   };
 
   /** Undoing an answer brings its question back into view, not just back into the list. */
   const undo = () => {
-    if (answeredPair) setPairPlace(answeredPair);
+    if (answeredPair) {
+      setPairPlace(answeredPair);
+      setAnsweredCount((count) => Math.max(0, count - 1));
+      heading.current?.focus();
+    }
     setAnsweredPair(null);
     onUndo();
+  };
+
+  const markSorted = (merchant: string) => {
+    setAnsweredPair(null);
+    setSorted((items) => items.includes(merchant) ? items : [...items, merchant]);
   };
   const pendingMerchants = useMemo(
     () => queue.filter((item) => !skipped.has(item.merchant)),
@@ -382,7 +403,7 @@ export function SortView({
           const rule = ruleFor(selectedCategory, selectedBeneficiary, solo);
           onCategorizeMerchant(current.merchant, rule);
         }
-        setSorted((items) => items.includes(current.merchant) ? items : [...items, current.merchant]);
+        markSorted(current.merchant);
         return;
       }
       if (event.key === "ArrowRight") {
@@ -406,7 +427,7 @@ export function SortView({
     const rule = ruleFor(category, selectedBeneficiary, solo);
     if (useBatch) onCategorizeMerchants([{ merchant: current.merchant, rule }]);
     else onCategorizeMerchant(current.merchant, rule);
-    setSorted((items) => items.includes(current.merchant) ? items : [...items, current.merchant]);
+    markSorted(current.merchant);
   };
 
   const skip = () => {
@@ -420,10 +441,17 @@ export function SortView({
     ? members[0]?.name ?? "you"
     : selectedBeneficiary === "household" ? "Both" : members.find((member) => `member:${member.id}` === selectedBeneficiary)?.name ?? "Both";
 
+  const title = pairCount > 1 ? `${pairCount} ${answeredCount ? "left" : "things"} to check`
+    : pairCount ? answeredCount ? "Last one to check" : "One thing to check"
+      : remainingCount ? `${remainingCount} left to sort` : "All sorted";
+  const allChecked = pairCount === 0 && answeredCount > 0 && completedCount === 0
+    ? answeredCount > 1 ? `That was the last one. All ${answeredCount} are checked.` : "Checked. That was the only one."
+    : "";
+
   return (
     <div className="sort-view">
       <header className="page-header">
-        <h1>{pairCount > 1 ? `${pairCount} things to check` : pairCount ? "One thing to check" : remainingCount ? `${remainingCount} left to sort` : "All sorted"}</h1>
+        <h1 ref={heading} tabIndex={-1}>{title}</h1>
         {completedCount > 0 && remainingCount > 0 && (
           <div className="sort-progress" role="img" aria-label={`${completedCount} of ${progressTotal} merchants sorted`}>
             <span style={{ width: `${progressPercent}%` }} />
@@ -431,11 +459,19 @@ export function SortView({
         )}
       </header>
 
+      {allChecked && (
+        <p className="sort-checked" role="status">
+          <Check size={18} aria-hidden="true" />
+          <span>{allChecked}{current ? " Next, the merchants." : ""}</span>
+        </p>
+      )}
+
       {pair ? (
         <TransferReview
           pair={pair}
           index={pairIndex}
           count={pairCount}
+          answered={answeredCount}
           money={money}
           financialValuesHidden={financialValuesHidden}
           canUndo={Boolean(undoLabel)}
@@ -532,6 +568,7 @@ export function SortView({
         <section className="ledger-empty-state">
           <h3>{skipped.size ? "You can come back to these later" : "Everything has a default"}</h3>
           <p>{skipped.size ? `${skipped.size} merchant${skipped.size === 1 ? "" : "s"} skipped for now.` : "New merchants will appear here after the next statement import."}</p>
+          {undoLabel && <Button variant="ghost" onClick={undo}>Undo last</Button>}
         </section>
       )}
     </div>

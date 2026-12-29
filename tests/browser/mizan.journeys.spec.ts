@@ -848,7 +848,7 @@ test("counts the transfers to check and lets each answer be taken back", async (
   await expect(card).toContainText("MOVED OUT 2000.00");
 
   await activate(card.getByRole("button", { name: "No, two separate things" }));
-  await expect(heading).toHaveText("2 things to check");
+  await expect(heading).toHaveText("2 left to check");
   await expect(card).toContainText("MOVED OUT 1000.00");
   await waitForCloudSave(page);
   await activate(card.getByRole("button", { name: "Undo last" }));
@@ -899,11 +899,15 @@ test("leaves a transfer with a bank fee and a cancelled charge out of spending",
   await expect(card).toContainText("more went out than came in");
   await page.screenshot({ path: testInfo.outputPath("bank-fee.png") });
   await activate(card.getByRole("button", { name: "Yes, one transfer" }));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Last one to check");
+  await expect(card).toContainText("2 of 2");
   await expect(card).toContainText("Looks like a charge that was cancelled");
   await page.screenshot({ path: testInfo.outputPath("cancelled-charge.png") });
   await activate(card.getByRole("button", { name: "Yes, it was cancelled" }));
   await expect(card).toHaveCount(0);
+  await expect(page.locator(".sort-checked")).toContainText("That was the last one. All 2 are checked.");
   await waitForCloudSave(page);
+  await page.screenshot({ path: testInfo.outputPath("last-one-answered.png") });
 
   await page.reload();
   await waitForWorkspace(page);

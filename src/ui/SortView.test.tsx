@@ -237,7 +237,8 @@ describe("SortView", () => {
       await press("Next question");
       await press("No, two separate things");
       expect(answers).toEqual(["no TWO-out"]);
-      expect(shown()).toEqual(["2 things to check", "2 of 2", "THREE"]);
+      expect(shown()).toEqual(["2 left to check", "3 of 3", "THREE"]);
+      expect(document.activeElement).toBe(container!.querySelector("h1"));
 
       await press("Previous question");
       await press("Undo last");
@@ -247,7 +248,20 @@ describe("SortView", () => {
       await press("Yes, one transfer");
       await press("Yes, one transfer");
       expect(answers).toEqual(["no TWO-out", "yes TWO-out", "yes THREE-out"]);
-      expect(shown()).toEqual(["One thing to check", "", "ONE"]);
+      expect(shown()).toEqual(["Last one to check", "3 of 3", "ONE"]);
+      expect(button("Next question")).toBeUndefined();
+    });
+
+    it("says when the last one is answered, and can still take it back", async () => {
+      await start(["ONE", "TWO"]);
+      await press("Yes, one transfer");
+      await press("No, two separate things");
+      expect(container!.querySelector(".sort-checked")!.textContent).toBe("That was the last one. All 2 are checked.");
+      expect(container!.querySelector("h1")!.textContent).toBe("All sorted");
+
+      await press("Undo last");
+      expect(container!.querySelector(".sort-checked")).toBeNull();
+      expect(shown()).toEqual(["Last one to check", "2 of 2", "TWO"]);
     });
 
     it("keeps the same pair on screen when another device answers an earlier one", async () => {
