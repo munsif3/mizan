@@ -871,6 +871,49 @@ test("counts the transfers to check and lets each answer be taken back", async (
   expect(problems).toEqual([]);
 });
 
+test("leaves a transfer with a bank fee and a cancelled charge out of spending", async ({ page }, testInfo) => {
+  await setupSoloHousehold(page, testInfo);
+  await addAccounts(page, [{ label: "Everyday Checking" }, { label: "Savings" }]);
+  await openView(page, "Ledger");
+  await activate(page.locator(".page-actions").getByRole("button", { name: "Import activity" }));
+  await activate(page.getByRole("dialog", { name: "Import" }).getByRole("tab", { name: "CSV export" }));
+  const today = dayFirst(todayIso());
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "fees.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "Date,Description,Debit,Credit,Account",
+      `${today},HOUSE DEPOSIT SENT,75025.00,,Everyday Checking`,
+      `${today},CEFTS HOUSE DEPOSIT,,75000.00,Savings`,
+      `${today},HARBOUR INSURANCE,90000.00,,Everyday Checking`,
+      `${today},HARBOUR INSURANCE,,90000.00,Everyday Checking`,
+      `${today},HARBOUR INSURANCE 1/12,7500.00,,Everyday Checking`,
+    ].join("\n")),
+  });
+  const csvDialog = page.getByRole("dialog", { name: "Import CSV" });
+  await activate(csvDialog.getByRole("button", { name: /^Import 5 transactions/ }));
+  await activate(csvDialog.getByRole("button", { name: "Close", exact: true }));
+  await waitForCloudSave(page);
+
+  await openView(page, "Sort");
+  const card = page.locator(".sort-transfer-card");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("2 things to check");
+  await expect(card).toContainText("more went out than came in");
+  await page.screenshot({ path: testInfo.outputPath("bank-fee.png") });
+  await activate(card.getByRole("button", { name: "Yes, one transfer" }));
+  await expect(card).toContainText("Looks like a charge that was cancelled");
+  await page.screenshot({ path: testInfo.outputPath("cancelled-charge.png") });
+  await activate(card.getByRole("button", { name: "Yes, it was cancelled" }));
+  await expect(card).toHaveCount(0);
+  await waitForCloudSave(page);
+
+  await page.reload();
+  await waitForWorkspace(page);
+  await openView(page, "Ledger");
+  const ledger = page.locator(".transactions-page, main").first();
+  await expect(ledger).toContainText(/7,500(\.00)? spent in 5 rows/);
+  await expect(ledger.getByText("Cancelled charge").locator("visible=true")).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath("ledger-after.png") });
+});
+
 test("fits every screen width with the phone's text enlarged", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.startsWith("mobile-light"), "The widths are set here, so one project is enough.");
   await setupSoloHousehold(page, testInfo);

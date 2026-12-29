@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, RotateCcw, Scissors, Search, SlidersHorizontal, Trash2 } from "lucide-react";
 import { ownerOfTransaction } from "../domain/accounts";
 import { categoryOptions } from "../domain/categories";
@@ -7,6 +7,7 @@ import { dayLabel, monthLabel } from "../domain/dates";
 import { kindAllowedFor, kindNeedsCategory, kindNeedsCounterparty, movementInfo, MOVEMENT_OPTIONS } from "../domain/movements";
 import { cleanMerchant } from "../domain/rules";
 import { isSpend, needsClassificationReview, netAmount, spendTotal, type MonthSummary } from "../domain/summary";
+import { reversedChargeIds } from "../domain/transfers";
 import { defaultKind, type Account, type AssetHolding, type CategoryKey, type Counterparty, type CustomCategory, type Member, type MovementKind, type SharedContribution, type SpendBeneficiary, type Transaction } from "../domain/types";
 import { Button, ConfirmDialog, EmptyState, IconButton, Modal, MoneyValue, StatusBadge } from "./bits";
 
@@ -98,6 +99,11 @@ function useTransactionsViewModel({
   const linkedIncome = incomeLinkedIds ?? new Set<string>();
   const contributions = sharedContributions ?? [];
   const contributionTransactions = allTransactions ?? summary.monthTransactions;
+  const cancelled = useMemo(() => reversedChargeIds(contributionTransactions), [contributionTransactions]);
+  // A cancelled charge is stored like a transfer, but no money moved between accounts.
+  const movementOf = (txn: Transaction) => cancelled.has(txn.id)
+    ? { label: "Cancelled charge", badge: "Cancelled" }
+    : movementInfo(txn.kind);
   const allOptions = categoryOptions(customCategories);
   const configuredAccounts = accounts.filter((account) => account.label.trim());
   // One-member households have no "for whom?" axis: it resolves to that member.
@@ -140,7 +146,7 @@ function useTransactionsViewModel({
     txn.note,
     categoryLabel(txn.category),
     beneficiaryLabel(txn.beneficiary),
-    movementInfo(txn.kind).label,
+    movementOf(txn).label,
     counterpartyName(txn.counterpartyId),
   ].filter(Boolean).join(" ").toLocaleLowerCase();
   const visible = summary.monthTransactions.filter(
@@ -338,7 +344,7 @@ function useTransactionsViewModel({
     pendingDelete, setPendingDelete, accountsInMonth, categoryLabel,
     beneficiaryLabel, counterpartyName, visible, beneficiaryFilterLabel, payerFilterLabel,
     hasFilters, filterCount, selectedTransaction, monthEnd, clearAllFilters, canReset,
-    confirmRemove, deleteWarning, controls, accountControl, contributionControl,
+    confirmRemove, deleteWarning, controls, accountControl, contributionControl, movementOf,
   };
 }
 
@@ -354,7 +360,7 @@ function byDay(rows: Transaction[]): { date: string; rows: Transaction[] }[] {
 /** What a row is, in as few words as it takes. A row that still needs an answer says so. */
 function RowPurpose({ txn, model }: { txn: Transaction; model: TransactionsViewModel }) {
   if (needsClassificationReview(txn)) return <b className="needs-sorting">Needs sorting</b>;
-  if (!kindNeedsCategory(txn.kind)) return <>{movementInfo(txn.kind).label}</>;
+  if (!kindNeedsCategory(txn.kind)) return <>{model.movementOf(txn).label}</>;
   return <>{model.categoryLabel(txn.category)}</>;
 }
 
@@ -455,7 +461,7 @@ function TransactionsBody({ model }: { model: TransactionsViewModel }) {
     onSplit, onRemove, onOpenImport, onAddTransaction, linkedIncome, setSelectedTransactionId,
     pendingDelete, setPendingDelete, beneficiaryLabel, counterpartyName, visible,
     selectedTransaction, clearAllFilters, canReset, confirmRemove, deleteWarning, controls,
-    accountControl, contributionControl,
+    accountControl, contributionControl, movementOf,
   } = model;
   const days = byDay(visible);
 
@@ -511,7 +517,7 @@ function TransactionsBody({ model }: { model: TransactionsViewModel }) {
             </thead>
             <tbody>
               {days.flatMap((day) => day.rows.map((txn, index) => {
-                const badge = movementInfo(txn.kind).badge;
+                const badge = movementOf(txn).badge;
                 return (
                   <tr key={txn.id} className={index === 0 ? "day-start" : ""}>
                     <td>{index === 0 ? dayLabel(txn.date) : <span className="sr-only">{dayLabel(txn.date)}</span>}</td>
@@ -572,7 +578,7 @@ function TransactionsBody({ model }: { model: TransactionsViewModel }) {
         >
           <div className="transaction-detail">
             <div className="transaction-detail-amount">
-              <span>{movementInfo(selectedTransaction.kind).label}</span>
+              <span>{movementOf(selectedTransaction).label}</span>
               <strong className={selectedTransaction.direction === "credit" ? "credit-amount" : ""}>
                 {!financialValuesHidden && selectedTransaction.direction === "credit" ? "+" : ""}<MoneyValue formatted={transactionMoney(selectedTransaction, netAmount(selectedTransaction))} hidden={financialValuesHidden} />
               </strong>

@@ -123,6 +123,41 @@ describe("SortView", () => {
     expect(onConfirmTransfer).toHaveBeenCalledWith("debit", "credit");
   });
 
+  it("says what is different about a bank fee and a cancelled charge", async () => {
+    const debit = row("debit", "MB:deposit", { amount: 75_025 });
+    const credit = row("credit", "CEFTS deposit", { amount: 75_000, account: "Joint", direction: "credit", kind: "account_credit" });
+    const show = (pair: { fee?: number; reversal?: true }) => act(async () => root?.render(
+      <SortView
+        queue={[]}
+        transferCandidates={[{ debit, credit, daysApart: 1, ...pair }]}
+        members={members}
+        money={(value) => `LKR ${value}`}
+        undoLabel=""
+        onCategorizeMerchant={vi.fn()}
+        onCategorizeMerchants={vi.fn()}
+        onSaveSplit={vi.fn()}
+        onAdjustSplit={vi.fn()}
+        onConfirmTransfer={vi.fn()}
+        onRejectTransfer={vi.fn()}
+        onUndo={vi.fn()}
+      />,
+    ));
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+
+    await show({ fee: 25 });
+    expect(container.textContent).toContain("LKR 25 more went out than came in, usually the bank\u2019s fee.");
+    expect(container.textContent).not.toContain("Same amount");
+    expect(container.textContent).toContain("Yes, one transfer");
+
+    await show({ reversal: true });
+    expect(container.textContent).toContain("Looks like a charge that was cancelled");
+    expect(container.textContent).toContain("Same place, same amount, 1 day apart. If you got it all back it is not spending, and counting it would add LKR 75025 to Jul 2026.");
+    expect(container.textContent).not.toContain("your own money");
+    expect(container.textContent).toContain("Yes, it was cancelled");
+  });
+
   describe("with several transfers to check", () => {
     const pairOf = (name: string) => ({
       debit: row(`${name}-out`, `${name} OUT`),

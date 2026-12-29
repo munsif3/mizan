@@ -149,7 +149,7 @@ function TransferReview({
           <IconButton label="Next question" icon={ChevronRight} disabled={index === count - 1} onClick={() => onMove(1)} />
         </div>
       )}
-      <h2>Looks like your own money moving</h2>
+      <h2>{pair.reversal ? "Looks like a charge that was cancelled" : "Looks like your own money moving"}</h2>
       <div className="sort-transfer-legs">
         <div className="sort-transfer-leg">
           <span><strong>{pair.debit.account}</strong><small>{dateLabel(pair.debit.date)} {"\u00B7"} {"\u201C"}{pair.debit.description}{"\u201D"}</small></span>
@@ -162,10 +162,15 @@ function TransferReview({
         </div>
       </div>
       <p className="sort-transfer-stake">
-        Same amount, {distance}, both your accounts. If you moved it yourself it is <strong>not spending</strong>, and counting it would add <MoneyValue formatted={money(netAmount(pair.debit))} hidden={financialValuesHidden} /> to {month}.
+        {pair.reversal
+          ? <>Same place, same amount, {distance}. If you got it all back it is <strong>not spending</strong></>
+          : pair.fee
+            ? <><MoneyValue formatted={money(pair.fee)} hidden={financialValuesHidden} /> more went out than came in, usually the bank{"’"}s fee. If you moved it yourself it is <strong>not spending</strong></>
+            : <>Same amount, {distance}, both your accounts. If you moved it yourself it is <strong>not spending</strong></>}
+        , and counting it would add <MoneyValue formatted={money(netAmount(pair.debit))} hidden={financialValuesHidden} /> to {month}.
       </p>
       <div className="sort-transfer-actions">
-        <Button variant="primary" onClick={onConfirm}>Yes, one transfer</Button>
+        <Button variant="primary" onClick={onConfirm}>{pair.reversal ? "Yes, it was cancelled" : "Yes, one transfer"}</Button>
         <Button variant="secondary" onClick={onReject}>No, two separate things</Button>
         {canUndo && <Button variant="ghost" onClick={onUndo}>Undo last</Button>}
       </div>

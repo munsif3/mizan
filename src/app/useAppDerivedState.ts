@@ -13,7 +13,7 @@ import {
   reviewQueue,
   selectableMonths,
 } from "../domain/summary";
-import { detectTransferCandidates } from "../domain/transfers";
+import { detectPairQuestions } from "../domain/transfers";
 import type { AppData, Transaction } from "../domain/types";
 import { PRIVATE_FINANCIAL_VALUE } from "../ui/bits";
 import type { BootstrapPhase } from "./useHouseholdSession";
@@ -71,7 +71,7 @@ export function useAppDerivedState({
     [data.accounts, data.settings.members, currentMonth, todayKey],
   );
   const transferCandidates = useMemo(
-    () => detectTransferCandidates(data.transactions, data.accounts, undefined, true),
+    () => detectPairQuestions(data.transactions, data.accounts),
     [data.transactions, data.accounts],
   );
   const contributionCandidates = useMemo(

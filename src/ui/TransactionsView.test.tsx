@@ -208,6 +208,24 @@ describe("TransactionsView beneficiary and payer workflow", () => {
     expect(container?.querySelector('select[aria-label="Account for UBER"]')).not.toBeNull();
   });
 
+  it("calls a confirmed cancelled charge what it is, not a transfer", async () => {
+    await mount({ category: "all", beneficiary: "all", payer: "all" }, undefined, (data) => {
+      const charge = data.transactions[0]!;
+      const linked = { ...charge, kind: "internal_transfer" as const, category: "uncategorized" as const, beneficiary: { type: "unassigned" as const } };
+      data.transactions = [
+        { ...linked, id: "charge", description: "HARBOUR INSURANCE", linkedTransferId: "back" },
+        { ...linked, id: "back", description: "HARBOUR INSURANCE", direction: "credit", linkedTransferId: "charge" },
+        { ...linked, id: "out", description: "TO JOINT", linkedTransferId: "in" },
+        { ...linked, id: "in", description: "FROM ALEX", direction: "credit", account: "Joint Cash", accountId: "joint", linkedTransferId: "out" },
+      ];
+    });
+    const labels = [...(container?.querySelectorAll("tbody tr") ?? [])]
+      .map((item) => [item.querySelector("strong")?.textContent, item.querySelector(".movement-badge")?.textContent]);
+    expect(labels).toEqual([
+      ["HARBOUR INSURANCE", "Cancelled"], ["HARBOUR INSURANCE", "Cancelled"], ["TO JOINT", "Transfer"], ["FROM ALEX", "Transfer"],
+    ]);
+  });
+
   it("offers an explicit unlink action for a matched commitment", async () => {
     const onUnlinkCommitment = vi.fn();
     await mount(

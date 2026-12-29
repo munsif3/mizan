@@ -126,6 +126,9 @@ per-account coverage confirmation. The suggested date is the latest parsed trans
 correct it to the actual statement end; importing activity never silently claims that every account is current.
 Transfer suggestions compare the new rows with the full stored ledger, so a matching leg imported from
 another statement later can still be confirmed as one internal transfer. Confirmed and rejected pairs persist.
+When the sending bank adds a small fee to the amount, the pair is still offered if both banks printed the same
+reference; the fee is left out of spending with the transfer. A charge the same merchant gave back in full on the
+same account within 60 days is offered as a cancelled charge, so it stops counting as spending.
 
 ### Large withdrawals and foreign cash
 

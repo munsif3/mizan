@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { accountForTransaction } from "./accounts";
 import { maximumCardinalityMinCostMatch } from "./matching";
+import { spendTotal } from "./summary";
 import { netAmount } from "./transactionMath";
-import { detectTransferCandidates, type TransferCandidate } from "./transfers";
+import { transitionConfirmTransfer, transitionRejectTransfer, transitionResetClassification } from "./appDataTransitions";
+import { detectPairQuestions, detectTransferCandidates, reversedChargeIds, type TransferCandidate } from "./transfers";
+import { emptyData } from "../storage/schema";
 import { defaultKind, type Account, type MovementKind, type Transaction } from "./types";
 
 const ACCOUNTS: Account[] = [
@@ -341,5 +344,89 @@ describe("detectTransferCandidates", () => {
       expect(actual.map(({ debit, credit, daysApart }) => [debit.id, credit.id, daysApart]))
         .toEqual(reference.map(({ debit, credit, daysApart }) => [debit.id, credit.id, daysApart]));
     }
+  });
+});
+
+describe("detectPairQuestions", () => {
+  const sent = (overrides: Partial<Transaction> = {}) =>
+    txn({ id: "out", account: "HNB Savings", direction: "debit", amount: 75_025, description: "MB:house deposit-AML12", ...overrides });
+  const arrived = (overrides: Partial<Transaction> = {}) =>
+    txn({ id: "in", account: "NTB Current", direction: "credit", amount: 75_000, description: "CEFTS/6083/A PERSON/house depo", ...overrides });
+  const charge = (overrides: Partial<Transaction> = {}) =>
+    txn({ id: "charge", account: "HNB Savings", direction: "debit", amount: 90_000, description: "HARBOUR INSURANCE", ...overrides });
+  const givenBack = (overrides: Partial<Transaction> = {}) =>
+    txn({ id: "back", account: "HNB Savings", direction: "credit", amount: 90_000, date: "2026-07-02", description: "Harbour  Insurance", ...overrides });
+  const questions = (...transactions: Transaction[]) => detectPairQuestions(transactions, ACCOUNTS)
+    .map((pair) => [pair.debit.id, pair.credit.id, pair.reversal ? "cancelled" : pair.fee ?? 0]);
+
+  it("offers a transfer whose sending bank added its fee, and says how much", () => {
+    expect(questions(sent(), arrived())).toEqual([["out", "in", 25]]);
+    expect(questions(sent({ date: "2026-07-03" }), arrived())).toEqual([["out", "in", 25]]);
+    expect(questions(sent({ amount: 75_000.1 }), arrived())).toEqual([["out", "in", 0.1]]);
+  });
+
+  it("needs more than close amounts before it calls the difference a fee", () => {
+    expect(questions(sent({ description: "MB:groceries" }), arrived())).toEqual([]);
+    expect(questions(sent({ description: "CEFTS TRANSFER" }), arrived({ description: "CEFTS TRANSFER" }))).toEqual([]);
+    expect(questions(sent({ amount: 75_101 }), arrived())).toEqual([]);
+    expect(questions(sent({ amount: 1_025 }), arrived({ amount: 1_000 }))).toEqual([]);
+    expect(questions(sent({ amount: 74_975 }), arrived())).toEqual([]);
+    expect(questions(sent({ date: "2026-07-07" }), arrived())).toEqual([]);
+    expect(questions(sent(), arrived({ account: "HNB Savings" }))).toEqual([]);
+    expect(questions(sent({ rejectedTransferIds: ["in"] }), arrived())).toEqual([]);
+    expect(questions(sent({ date: "not a date" }), arrived())).toEqual([]);
+  });
+
+  it("gives an exact match the row before a match with a fee", () => {
+    expect(questions(sent(), sent({ id: "exact", amount: 75_000 }), arrived())).toEqual([["exact", "in", 0]]);
+    expect(questions(sent(), sent({ id: "exact", amount: 75_000 }), arrived(), arrived({ id: "in2" })))
+      .toEqual([["exact", "in", 0], ["out", "in2", 25]]);
+  });
+
+  it("offers a charge the same merchant gave back in full, however the spacing was printed", () => {
+    expect(questions(charge(), givenBack())).toEqual([["charge", "back", "cancelled"]]);
+    expect(questions(charge(), givenBack({ date: "2026-08-30" }))).toEqual([["charge", "back", "cancelled"]]);
+  });
+
+  it("leaves a charge alone when the credit is not clearly the same one coming back", () => {
+    expect(questions(charge(), givenBack({ description: "CASH PAYMENT" }))).toEqual([]);
+    expect(questions(charge(), givenBack({ amount: 89_999 }))).toEqual([]);
+    expect(questions(charge(), givenBack({ date: "2026-08-31" }))).toEqual([]);
+    expect(questions(charge(), givenBack({ date: "2026-06-30" }))).toEqual([]);
+    expect(questions(charge({ rejectedTransferIds: ["back"] }), givenBack())).toEqual([]);
+    expect(questions(charge(), givenBack({ account: "Unknown Elsewhere" }))).toEqual([]);
+  });
+
+  it("matches a credit to the nearest of several equal charges, and only once", () => {
+    expect(questions(charge({ id: "older", date: "2026-06-01" }), charge(), givenBack())).toEqual([["charge", "back", "cancelled"]]);
+  });
+
+  it("never uses one row in two questions", () => {
+    const paidFromElsewhere = txn({ id: "elsewhere", account: "NTB Current", direction: "debit", amount: 90_000, date: "2026-07-02" });
+    expect(questions(charge(), givenBack(), paidFromElsewhere)).toEqual([["charge", "back", "cancelled"]]);
+  });
+
+  it("takes a cancelled charge out of spending, keeps its instalments, and can be put back", () => {
+    const instalment = charge({ id: "instalment", amount: 7_500, date: "2026-07-05", description: "HARBOUR INSURANCE 1/12" });
+    const before = { ...emptyData(), accounts: ACCOUNTS, transactions: [charge(), givenBack(), instalment] };
+    expect(spendTotal(before.transactions)).toBe(97_500);
+
+    const confirmed = transitionConfirmTransfer(before, "charge", "back");
+    expect(spendTotal(confirmed.transactions)).toBe(7_500);
+    expect([...reversedChargeIds(confirmed.transactions)]).toEqual(["charge", "back"]);
+    expect(detectPairQuestions(confirmed.transactions, ACCOUNTS)).toEqual([]);
+
+    const reopened = transitionResetClassification(confirmed, "charge");
+    expect(spendTotal(reopened.transactions)).toBe(97_500);
+    expect(reversedChargeIds(reopened.transactions).size).toBe(0);
+
+    const refused = transitionRejectTransfer(before, "charge", "back");
+    expect(spendTotal(refused.transactions)).toBe(97_500);
+    expect(detectPairQuestions(refused.transactions, ACCOUNTS)).toEqual([]);
+  });
+
+  it("does not call a confirmed transfer between accounts a cancelled charge", () => {
+    const data = { ...emptyData(), accounts: ACCOUNTS, transactions: [sent(), arrived()] };
+    expect(reversedChargeIds(transitionConfirmTransfer(data, "out", "in").transactions).size).toBe(0);
   });
 });
