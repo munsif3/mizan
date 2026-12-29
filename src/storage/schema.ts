@@ -339,6 +339,7 @@ function asFixedCost(value: unknown, sourceVersion: number, index = 0): FixedCos
     id: String(raw.id ?? "") || stableId("fixed", raw, index),
     label: String(raw.label ?? "Fixed cost"),
     amount,
+    ...(raw.varies === true ? { varies: true as const } : {}),
     kind: kind satisfies FixedCostKind,
     ...classification,
     ...(from ? { from } : {}),

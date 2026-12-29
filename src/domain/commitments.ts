@@ -1,5 +1,5 @@
-import { monthOf } from "./dates";
-import { ledgerIndexFor } from "./ledgerIndex";
+import { addMonths, daysInMonth, monthOf } from "./dates";
+import { ledgerIndexFor, type LedgerIndex } from "./ledgerIndex";
 import { isSpendKind } from "./movements";
 import type { AssetHolding, FixedCost, Transaction } from "./types";
 
@@ -50,14 +50,32 @@ export function commitmentSpendAmount(commitment: FixedCost, month: string): num
   return Math.max(0, due - commitmentInvestmentAmount(commitment, month));
 }
 
+/**
+ * How far a changing bill may move from its usual figure. Wide enough for two
+ * months paid together, narrow enough that the rent on the same landlord's
+ * account is never taken for the electricity.
+ */
+const VARIES_FROM = 0.25;
+const VARIES_TO = 3;
+
+function amountFits(amount: number, commitment: FixedCost, expected: number): boolean {
+  if (!expected) return false;
+  if (commitment.varies) return amount >= expected * VARIES_FROM && amount <= expected * VARIES_TO;
+  return Math.abs(amount - expected) <= Math.max(5, expected * 0.01);
+}
+
+/** The amount and statement text both fit, whether or not the commitment had started. */
+function looksLikePayment(transaction: Transaction, commitment: FixedCost, expected: number): boolean {
+  if (transaction.direction !== "debit" || !amountFits(transaction.amount, commitment, expected)) return false;
+  const patterns = commitment.merchantMatch?.map(normalized).filter(Boolean) ?? [];
+  if (!patterns.length) return false;
+  const description = normalized(transaction.description);
+  return patterns.some((pattern) => description.includes(pattern));
+}
+
 function transactionMatchesCommitment(transaction: Transaction, commitment: FixedCost): boolean {
   if (transaction.commitmentId === commitment.id) return true;
-  if (transaction.direction !== "debit" || !commitmentActive(commitment, monthOf(transaction.date))) return false;
-  const patterns = commitment.merchantMatch?.map(normalized).filter(Boolean) ?? [];
-  if (!patterns.length || !patterns.some((pattern) => normalized(transaction.description).includes(pattern))) return false;
-  const expected = commitmentExpectedAmount(commitment, monthOf(transaction.date));
-  const tolerance = Math.max(5, expected * 0.01);
-  return Math.abs(transaction.amount - expected) <= tolerance;
+  return looksLikePayment(transaction, commitment, commitmentExpectedAmount(commitment, monthOf(transaction.date)));
 }
 
 function clearCommitmentFields(transaction: Transaction): Transaction {
@@ -113,6 +131,9 @@ export function applyCommitments(
     const candidates = commitments
       .filter((commitment) => transactionMatchesCommitment(transaction, commitment))
       .sort((a, b) => {
+        // An exact amount says more than a range: the rent keeps its own payment.
+        const steady = Number(Boolean(a.varies)) - Number(Boolean(b.varies));
+        if (steady) return steady;
         const aLength = Math.max(0, ...(a.merchantMatch ?? []).map((pattern) => normalized(pattern).length));
         const bLength = Math.max(0, ...(b.merchantMatch ?? []).map((pattern) => normalized(pattern).length));
         return bLength - aLength || a.label.localeCompare(b.label) || a.id.localeCompare(b.id);
@@ -121,23 +142,66 @@ export function applyCommitments(
   });
 }
 
+/** Rent for December often leaves the account on 30 November; a standing order on the 25th does not. */
+const EARLY_DAYS = 3;
+
+function claimedByAnother(transaction: Transaction, commitment: FixedCost): boolean {
+  return Boolean(transaction.commitmentId) && transaction.commitmentId !== commitment.id;
+}
+
+/**
+ * Payments dated inside a month. A month before the commitment starts is still
+ * read, at its first amount, so an early first payment can be recognised.
+ */
+function paymentsDated(ledgerIndex: LedgerIndex, commitment: FixedCost, month: string): Transaction[] {
+  const hasMerchantMatcher = commitment.merchantMatch?.some((pattern) => Boolean(normalized(pattern))) ?? false;
+  const candidates = hasMerchantMatcher
+    ? ledgerIndex.forMonth(month)
+    : ledgerIndex.forCommitment(commitment.id);
+  const firstMonth = commitment.from && month < commitment.from ? commitment.from : month;
+  const expected = commitmentExpectedAmount(commitment, firstMonth);
+  return candidates
+    .filter((transaction) => monthOf(transaction.date) === month
+      && !claimedByAnother(transaction, commitment)
+      && (transaction.commitmentId === commitment.id || looksLikePayment(transaction, commitment, expected)))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+}
+
+/**
+ * The payment in the last days of a month that belongs to the next one. It only
+ * moves when this month already has its own payment, so a bill that simply falls
+ * late stays where it is. Changing bills never move: they can have several
+ * payments in one month.
+ */
+function paidAhead(ledgerIndex: LedgerIndex, commitment: FixedCost, month: string): Transaction | undefined {
+  if (commitment.varies || (commitment.until && month >= commitment.until)) return undefined;
+  const dated = paymentsDated(ledgerIndex, commitment, month);
+  const last = dated.at(-1);
+  if (!last || daysInMonth(month) - Number(last.date.slice(8, 10)) >= EARLY_DAYS) return undefined;
+  const alreadyPaid = dated.length > 1 || paidAhead(ledgerIndex, commitment, addMonths(month, -1));
+  return alreadyPaid ? last : undefined;
+}
+
+/**
+ * The payments that settle a commitment for a month. The ledger keeps every row
+ * on its own date; this only decides whether the month still has the bill to come.
+ */
 export function commitmentMatchedTransactions(
   transactions: readonly Transaction[],
   commitment: FixedCost,
   month: string,
 ): Transaction[] {
+  if (!commitmentActive(commitment, month)) return [];
   const ledgerIndex = ledgerIndexFor(transactions);
-  const hasMerchantMatcher = commitment.merchantMatch?.some((pattern) => Boolean(normalized(pattern))) ?? false;
-  const candidates = hasMerchantMatcher
-    ? ledgerIndex.forMonth(month)
-    : ledgerIndex.forCommitment(commitment.id);
-  return candidates
-    .filter((transaction) => monthOf(transaction.date) === month && transactionMatchesCommitment(transaction, commitment))
-    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const early = paidAhead(ledgerIndex, commitment, addMonths(month, -1));
+  const ahead = paidAhead(ledgerIndex, commitment, month);
+  const dated = paymentsDated(ledgerIndex, commitment, month).filter((transaction) => transaction !== ahead);
+  return early ? [early, ...dated] : dated;
 }
 
 export function commitmentPaidAmount(transactions: readonly Transaction[], commitment: FixedCost): number {
   return transactions
-    .filter((transaction) => transactionMatchesCommitment(transaction, commitment))
+    .filter((transaction) => !claimedByAnother(transaction, commitment)
+      && transactionMatchesCommitment(transaction, commitment))
     .reduce((sum, transaction) => sum + Math.max(0, Number(transaction.amount) || 0), 0);
 }

@@ -316,6 +316,8 @@ export interface FixedCost {
   id: string;
   label: string;
   amount: number;
+  /** The bill comes to something different each time; `amount` is the usual figure. */
+  varies?: true;
   /** Payment semantics, kept separate from the purpose/category. */
   kind: FixedCostKind;
   category: CategoryKey;

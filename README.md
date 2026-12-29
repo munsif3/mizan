@@ -99,8 +99,10 @@ After signing in and creating or joining a Firestore household, Mizan walks you 
 2. **Pick your currency** - any ISO 4217 code; Mizan derives the display locale from the browser.
 3. **Set a savings target** - member colour and the remaining setup defaults are assigned automatically.
 
-You can add other household members and change these details later in Settings. Recurring commitments can reconcile imported monthly payments,
-including an investment or mixed insurance/investment allocation, without counting a contractual annual
+You can add other household members and change these details later in Settings. Recurring commitments can reconcile imported monthly payments:
+a fixed amount within 1%, or, with "The amount changes each time" ticked, anything from a quarter of the usual figure to three times it.
+A fixed bill paid in the last three days of a month counts for the next one when this month already has its payment.
+Matching also covers an investment or mixed insurance/investment allocation, without counting a contractual annual
 hold as another payment. Assets & investments stores holdings and dated valuations separately from expense
 classification. The account registry has one row per card/account, a clear "Paid from" assignment, and match text so
 imported statements land on the right account automatically. Settlement

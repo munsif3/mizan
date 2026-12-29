@@ -3,7 +3,7 @@ import { ChevronDown } from "lucide-react";
 import type { SettingsTarget } from "../app/settingsTarget";
 import { computeAccountCoverage, coverageLabel, dataIsBehind, monthCompleteness, monthCompletenessLabel, unmeasuredExposure, type AccountCoverageRow } from "../domain/accountCoverage";
 import { assetTypeLabel } from "../domain/assets";
-import { commitmentExpectedAmount, commitmentMatchedTransactions } from "../domain/commitments";
+import { commitmentExpectedAmount } from "../domain/commitments";
 import { monthLabel } from "../domain/dates";
 import type { PortionResolution } from "../domain/income";
 import type { IncomeCandidate } from "../domain/incomeMatch";
@@ -725,24 +725,28 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
             </div>
           </div>
           <div className="fixed-list">
-            {s.monthFixed.map((fixed) => (
-              <div key={fixed.id}>
-                <span>{fixed.label}</span>
-                <strong>{money(commitmentExpectedAmount(fixed, s.month))}</strong>
-                <small>
-                  {fixed.kind === "loan_payment"
-                    ? "Loan / debt · "
-                    : fixed.kind === "investment_transfer"
-                      ? "Investment contribution · "
-                      : fixed.investmentAmount
-                        ? "Insurance + investment · "
-                        : ""}
-                  {commitmentMatchedTransactions(s.monthTransactions, fixed, s.month).length
-                    ? "matched to statement"
-                    : fixed.until ? `ends ${monthLabel(fixed.until)}` : "ongoing"}
-                </small>
-              </div>
-            ))}
+            {s.monthFixed.map((fixed) => {
+              const expected = commitmentExpectedAmount(fixed, s.month);
+              const paid = s.paidCommitments.get(fixed.id);
+              return (
+                <div key={fixed.id}>
+                  <span>{fixed.label}</span>
+                  <strong>{fixed.varies && paid === undefined ? "about " : ""}{money(fixed.varies ? paid ?? expected : expected)}</strong>
+                  <small>
+                    {fixed.kind === "loan_payment"
+                      ? "Loan / debt · "
+                      : fixed.kind === "investment_transfer"
+                        ? "Investment contribution · "
+                        : fixed.investmentAmount
+                          ? "Insurance + investment · "
+                          : ""}
+                    {paid !== undefined
+                      ? fixed.varies ? `matched to statement · usually ${money(expected)}` : "matched to statement"
+                      : fixed.until ? `ends ${monthLabel(fixed.until)}` : "ongoing"}
+                  </small>
+                </div>
+              );
+            })}
           </div>
         </div>
         </section>

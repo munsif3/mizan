@@ -914,6 +914,60 @@ test("leaves a transfer with a bank fee and a cancelled charge out of spending",
   await page.screenshot({ path: testInfo.outputPath("ledger-after.png") });
 });
 
+test("recognises rent and a changing bill paid to the same account", async ({ page }, testInfo) => {
+  await setupSoloHousehold(page, testInfo);
+  await addAccounts(page, [{ label: "Everyday Checking" }]);
+  await openView(page, "Ledger");
+  await activate(page.locator(".page-actions").getByRole("button", { name: "Import activity" }));
+  await activate(page.getByRole("dialog", { name: "Import" }).getByRole("tab", { name: "CSV export" }));
+  const today = dayFirst(todayIso());
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "bills.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "Date,Description,Amount,Account",
+      `${today},TRANSFER HARBOUR HOMES 01,1000.00,Everyday Checking`,
+      `${today},TRANSFER HARBOUR HOMES 01,310.00,Everyday Checking`,
+    ].join("\n")),
+  });
+  const csvDialog = page.getByRole("dialog", { name: "Import CSV" });
+  await activate(csvDialog.getByRole("button", { name: /^Import 2 transactions/ }));
+  await activate(csvDialog.getByRole("button", { name: "Close", exact: true }));
+  await waitForCloudSave(page);
+
+  await activate(page.getByRole("button", { name: "Settings", exact: true }));
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings).toBeVisible();
+  await selectSettingsTab(settings, "budget", "Budget");
+  for (const bill of [
+    { name: "Rent", amount: "1000", varies: false },
+    { name: "Electricity", amount: "200", varies: true },
+  ]) {
+    await activate(settings.getByRole("button", { name: "Add commitment" }));
+    await enterText(settings.getByLabel("Commitment name"), bill.name);
+    await enterText(settings.getByLabel(`Amount for ${bill.name}`), bill.amount);
+    if (bill.varies) await settings.getByRole("checkbox", { name: /The amount changes each time/ }).check();
+    await activate(settings.getByText("Match imported payments", { exact: true }));
+    await enterText(settings.getByLabel(`Merchant match for ${bill.name}`), "HARBOUR HOMES");
+    await expect(settings).toContainText("1 ledger row will change");
+    if (bill.varies) await page.screenshot({ path: testInfo.outputPath("changing-bill.png") });
+    await activate(settings.getByRole("button", { name: "Save commitment" }));
+    await activate(page.getByRole("button", { name: "Apply match" }));
+    await expect(settings.locator(".fixed-cost-card").filter({ hasText: bill.name })).toBeVisible();
+  }
+  await activate(settings.getByRole("button", { name: "Close Settings" }));
+  await waitForCloudSave(page);
+
+  await page.reload();
+  await waitForWorkspace(page);
+  await activate(page.getByRole("button", { name: "Settings", exact: true }));
+  await expect(settings).toBeVisible();
+  await selectSettingsTab(settings, "budget", "Budget");
+  await expect(settings.locator(".fixed-cost-card").filter({ hasText: "Electricity" })).toContainText(/about 200 /);
+  await expect(settings.locator(".fixed-cost-card").filter({ hasText: "Rent" })).not.toContainText("about");
+  await activate(settings.getByRole("button", { name: "Close Settings" }));
+  await openView(page, "Ledger");
+  await expect(page.locator(".transactions-page, main").first()).toContainText(/1,310(\.00)? spent in 2 rows/);
+});
+
 test("fits every screen width with the phone's text enlarged", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.startsWith("mobile-light"), "The widths are set here, so one project is enough.");
   await setupSoloHousehold(page, testInfo);

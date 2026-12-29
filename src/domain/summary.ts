@@ -169,6 +169,8 @@ export interface MonthSummary {
 
   monthTransactions: Transaction[];
   monthFixed: FixedCost[];
+  /** What each commitment has already cost this month, by id. Absent means still to come. */
+  paidCommitments: ReadonlyMap<string, number>;
   categoryRows: CategoryRow[];
   fullCategoryRows: CategoryRow[];
   maxCategoryValue: number;
@@ -607,16 +609,24 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   const monthFixed = data.fixedCosts.filter((fixed) =>
     commitmentActive(fixed, month) && commitmentExpectedAmount(fixed, month) > 0);
 
+  const paidCommitments = new Map<string, number>();
+  const billRows = new Set<Transaction>();
+  for (const fixed of monthFixed) {
+    const payments = commitmentMatchedTransactions(data.transactions, fixed, month);
+    if (!payments.length) continue;
+    paidCommitments.set(fixed.id, payments.reduce((sum, txn) => sum + txn.amount, 0));
+    payments.forEach((txn) => billRows.add(txn));
+  }
+  const unpaidFixed = monthFixed.filter((fixed) => !paidCommitments.has(fixed.id));
+
   const cardSpend = spendTotal(monthTransactions);
-  const fixedSpend = monthFixed
-    .filter((fixed) => commitmentUnmatched(data, fixed, month))
+  const fixedSpend = unpaidFixed
     .reduce((sum, fixed) => sum + commitmentSpendAmount(fixed, month), 0);
   const investmentContributions = monthTransactions.reduce(
     (sum, transaction) => sum + holdingContributionAmount(transaction),
     0,
   );
-  const plannedInvestmentContributions = monthFixed
-    .filter((fixed) => commitmentUnmatched(data, fixed, month))
+  const plannedInvestmentContributions = unpaidFixed
     .reduce((sum, fixed) => sum + commitmentInvestmentAmount(fixed, month), 0);
   const totalSpend = cardSpend + fixedSpend;
   const remaining = incomeTotal - totalSpend;
@@ -653,11 +663,13 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   const spendPerDay = dayNumber ? totalSpend / dayNumber : 0;
   const remainingDaily = daysLeft ? Math.max(0, targetSpend - totalSpend) / daysLeft : Math.max(0, targetSpend - totalSpend);
   // Project by extrapolating only variable (card) spend; fixed costs hit once
-  // per month and must not be multiplied by the days remaining. Nor may answered
-  // cash: one count covers a whole trip, so it says nothing about the daily pace.
-  const answeredCash = spendTotal(monthTransactions.filter((txn) => txn.pocketAmount !== undefined));
+  // per month and must not be multiplied by the days remaining, paid or not. Nor
+  // may answered cash: one count covers a whole trip, so it says nothing about the
+  // daily pace.
+  const oncePerMonth = spendTotal(monthTransactions.filter((txn) =>
+    txn.pocketAmount !== undefined || txn.commitmentId !== undefined || billRows.has(txn)));
   const projectedSpend = isCurrentMonth && dayNumber
-    ? fixedSpend + answeredCash + ((cardSpend - answeredCash) / dayNumber) * totalDays
+    ? fixedSpend + oncePerMonth + ((cardSpend - oncePerMonth) / dayNumber) * totalDays
     : totalSpend;
   const projectedSaved = incomeTotal - projectedSpend;
   const projectedSaveRate = incomeTotal ? (projectedSaved / incomeTotal) * 100 : 0;
@@ -666,7 +678,7 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   for (const txn of monthSpend) {
     categoryTotals.set(txn.category, (categoryTotals.get(txn.category) ?? 0) + transactionSpendAmount(txn));
   }
-  for (const fixed of monthFixed.filter((item) => commitmentUnmatched(data, item, month))) {
+  for (const fixed of unpaidFixed) {
     categoryTotals.set(fixed.category, (categoryTotals.get(fixed.category) ?? 0) + commitmentSpendAmount(fixed, month));
   }
   const categoryRows: CategoryRow[] = [...categoryTotals.entries()]
@@ -698,8 +710,8 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   const movementRows: MovementRow[] = categoryRows.slice(0, 3).map((row) => {
     const previous = hasPreviousData ? categoryTotalForMonth(data, row.key, previousMonth) : 0;
     const details = [
-      ...monthFixed
-        .filter((fixed) => fixed.category === row.key && commitmentUnmatched(data, fixed, month))
+      ...unpaidFixed
+        .filter((fixed) => fixed.category === row.key)
         .map((fixed) => ({ label: fixed.label, value: commitmentSpendAmount(fixed, month) })),
       ...monthSpend
         .filter((txn) => txn.category === row.key)
@@ -740,8 +752,7 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   ).length;
   const horizon = addMonths(month, 2);
   const endingSoon = monthFixed.filter((fixed) => fixed.until && fixed.until <= horizon);
-  const possibleFixedCostDuplicates = monthFixed.filter((fixed) =>
-    commitmentUnmatched(data, fixed, month) &&
+  const possibleFixedCostDuplicates = unpaidFixed.filter((fixed) =>
     monthSpendAll.some(
       (txn) => txn.category === fixed.category
         && beneficiaryEquals(txn.beneficiary, fixed.beneficiary)
@@ -779,6 +790,7 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
     projectedSaveRate,
     monthTransactions,
     monthFixed,
+    paidCommitments,
     categoryRows,
     fullCategoryRows,
     maxCategoryValue,

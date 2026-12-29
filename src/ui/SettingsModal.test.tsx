@@ -295,6 +295,50 @@ describe("SettingsModal recurring commitments", () => {
     expect(onUpdateFixedCosts.mock.calls[0]?.[0][0]?.merchantMatch).toEqual(["BANK LOAN"]);
   });
 
+  it("previews and saves a bill whose amount changes each time", async () => {
+    const data = emptyData();
+    data.settings.members = [{ id: "owner", name: "Owner", color: "#5b8cff", portions: [] }];
+    data.fixedCosts = [{
+      id: "power",
+      label: "Electricity",
+      amount: 20_000,
+      kind: "expense",
+      category: "housing",
+      beneficiary: { type: "member", memberId: "owner" },
+      merchantMatch: ["SAMPLE POWER"],
+    }];
+    data.transactions = [{
+      id: "bill",
+      date: "2026-07-10",
+      description: "SAMPLE POWER",
+      amount: 31_000,
+      category: "uncategorized",
+      beneficiary: { type: "unassigned" },
+      account: "Card",
+      note: "",
+      source: "imported",
+      direction: "debit",
+      kind: "expense",
+    }];
+    const onUpdateFixedCosts = vi.fn();
+
+    await act(async () => root.render(
+      <SettingsModal {...baseProps(data)} onUpdateFixedCosts={onUpdateFixedCosts} />,
+    ));
+    await act(async () => button(container, "Budget").click());
+    await act(async () => button(container, "Edit").click());
+    expect(container.textContent).toContain("0 ledger rows will change");
+    const varies = [...container.querySelectorAll("label")]
+      .find((label) => label.textContent?.includes("The amount changes each time"))!
+      .querySelector("input")!;
+    await act(async () => varies.click());
+    expect(container.textContent).toContain("Usual monthly amount");
+    expect(container.textContent).toContain("1 ledger row will change");
+    await act(async () => button(container, "Save commitment").click());
+    await act(async () => button(container, "Apply match").click());
+    expect(onUpdateFixedCosts.mock.calls[0]?.[0][0]).toMatchObject({ amount: 20_000, varies: true });
+  });
+
   it("routes to a focused account and saves its matcher atomically", async () => {
     const data = emptyData();
     data.settings.members = [{ id: "owner", name: "Owner", color: "#5b8cff", portions: [] }];

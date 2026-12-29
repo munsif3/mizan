@@ -101,7 +101,8 @@ export function BudgetSettings({
       setDraft(null);
     };
     const matcherChanged = JSON.stringify(original?.merchantMatch ?? [])
-      !== JSON.stringify(draft.merchantMatch ?? []);
+      !== JSON.stringify(draft.merchantMatch ?? [])
+      || Boolean(draft.merchantMatch?.length && original?.varies !== draft.varies);
     if (!matcherChanged) {
       apply();
       return;
@@ -224,7 +225,7 @@ export function BudgetSettings({
                 <div>
                   <span className="soft-label">{movementInfo(fixed.kind).label}</span>
                   <strong>{fixed.label.trim() || "Untitled commitment"}</strong>
-                  <small>{fixed.amount.toLocaleString()} {currency} / month</small>
+                  <small>{fixed.varies ? "about " : ""}{fixed.amount.toLocaleString()} {currency} / month</small>
                 </div>
                 <Button variant="secondary" onClick={() => editCommitment(fixed)}>
                   {draft?.id === fixed.id ? "Editing" : "Edit"}
@@ -258,7 +259,7 @@ export function BudgetSettings({
                   />
                 </label>
                 <label className="field">
-                  <span>Monthly amount</span>
+                  <span>{draft.varies ? "Usual monthly amount" : "Monthly amount"}</span>
                   <input
                     aria-label={`Amount for ${draft.label || "commitment"}`}
                     type="number"
@@ -266,6 +267,17 @@ export function BudgetSettings({
                     value={draft.amount || ""}
                     onChange={(event) => patchDraft({ amount: Math.max(0, Number(event.target.value) || 0) })}
                   />
+                </label>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.varies)}
+                    onChange={(event) => patchDraft({ varies: event.target.checked ? true : undefined })}
+                  />
+                  <span>
+                    <strong>The amount changes each time</strong>
+                    <small>For electricity, water, or anything charged in dollars.</small>
+                  </span>
                 </label>
                 <label className="field">
                   <span>Payment type</span>
