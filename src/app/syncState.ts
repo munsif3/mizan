@@ -10,6 +10,8 @@ export interface SyncState {
   kind: SyncKind;
   /** Human-readable detail for tooltips and the settings panel. */
   message: string;
+  /** The latest edit exists only on this page, so the person must not close it unwarned. */
+  unsaved?: true;
 }
 
 export const sync = {
@@ -18,7 +20,26 @@ export const sync = {
   synced: (message: string): SyncState => ({ kind: "synced", message }),
   conflict: (message: string): SyncState => ({ kind: "conflict", message }),
   error: (message: string): SyncState => ({ kind: "error", message }),
+  unsaved: (message: string): SyncState => ({ kind: "error", message, unsaved: true }),
 };
+
+/** Firestore's free allowance is daily and starts again at midnight in California. */
+function allowanceReturnsAt(now: Date): string {
+  const clock = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const part = (type: string) => Number(clock.find((item) => item.type === type)?.value ?? 0);
+  const left = 86_400 - (part("hour") * 3_600 + part("minute") * 60 + part("second"));
+  const back = new Date(Math.round((now.getTime() + left * 1_000) / 60_000) * 60_000);
+  return new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" }).format(back);
+}
+
+/** Say what a cloud failure means for the person, not what Firestore calls it. */
+export function cloudReason(message: string, now = new Date()): string {
+  return /quota|resource.exhausted/i.test(message)
+    ? `Today's free cloud allowance is used up. It starts again on ${allowanceReturnsAt(now)}.`
+    : message;
+}
 
 /** A conflict or failure the user should notice. */
 export function isSyncProblem(state: SyncState): boolean {

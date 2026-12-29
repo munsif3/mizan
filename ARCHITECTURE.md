@@ -85,6 +85,7 @@ One deterministic system for a household's financial awareness.
 | 59 | The look comes from the app icon, and the words decide the layout | Navy slab, gold beam, teal for saved, orange for promised; one typeface (Instrument Sans), panels told apart by colour instead of borders, and green, amber and red kept for meaning. All of it is tokens, in light and dark. Android enlarges text without telling media queries, and lengths in `em` keep their old size, so nothing relies on a breakpoint or a text-sized box to fit: rows wrap when their longest word no longer fits (`min-width: min-content`), and `check:styles` rejects heights set in `em`. Only the big display figures are capped to the screen width, through `--ql-text-scale`, which the app measures at start. The browser journey "fits every screen width" scales text the way Android does, up to its 200% maximum, from 320 to 1280 px and fails on anything off screen, cut off or past its box. A running month is labelled "on pace to save", because it is a forecast. |
 | 60 | A refused security check is not a lost household | Firestore reports a failed App Check and a removed membership with the same words, so Mizan asks App Check which it was. When the device was refused, the household stays on screen, a red notice says changes are not being saved, and the button reloads the page: after one refusal the library stops asking for a day, but only in memory. Only a refusal by the household itself closes it. |
 | 61 | An edit costs what it changed, not the size of the ledger | Firestore bills every document read and written, and its free tier is a daily allowance. The repository keeps the last confirmed copy in memory and compares a save against that; the version check in the same transaction proves the copy is still current. Stored positions are kept and new rows go between them, so an early row does not rewrite the later ones. The manifest names the documents of recent saves (`changes`, at most 80 saves and 600 documents), and another device fetches only those. When the list cannot vouch for every change, the device reads the whole revision as before. `syncPlan.ts` holds the rules; `householdSync.test.ts` counts the reads and writes. |
+| 62 | Opening reads a packed copy, not every row | A cold open used to bill one read per document, so a year of statements could spend the free daily allowance in about twenty opens. Each revision now carries a gzip copy of its documents in `pack/{part}` (`snapshotPack.ts`), stamped with the save it was made from. Opening reads the manifest, the copy, the settings and the settlements, then applies the saves the manifest names since that stamp. The documents stay the truth: a copy that is missing, damaged, incomplete or older than the change list is ignored, every document is read as before, and a new copy is written. The copy is refreshed after a full read, a full rewrite, or once it trails by 150 documents or 40 saves, and only for households over 100 documents. Settlements are never taken from it, because a member could then rewrite evidence. The copy is sent outside the save queue and in a transaction, because a plain batch is retried for ever while offline or out of allowance; a refusal only costs reads. When Firestore refuses a save, Mizan says the change is only on this page, why, and when the allowance returns. |
 
 ## Data model (schema v20)
 
@@ -164,6 +165,7 @@ households/{householdId}/meta/current  HouseholdMeta
 households/{householdId}/joinRequests/{uid}  Short-lived invite proof
 households/{householdId}/snapshotManifest/current  { activeRevision, versionToken, ... }
 households/{householdId}/snapshots/{revision}  CloudSettings
+households/{householdId}/snapshots/{revision}/pack/{part}  Compressed copy for opening; never the authority
 households/{householdId}/snapshots/{revision}/transactions/{transactionId}
 households/{householdId}/snapshots/{revision}/sharedContributions/{contributionId}
 households/{householdId}/snapshots/{revision}/settlements/{settlementId}
@@ -193,7 +195,9 @@ until the first revisioned save.
 `changes` in the manifest is optional, so versions can be mixed: an older page ignores it and saves
 without it, and a newer page then reloads the whole revision. Positions (`__order`) may be fractional
 or negative; both versions sort by number. Going back to the older page therefore needs no data change.
-The rules that accept `changes` must be published before the page that writes it.
+The rules that accept `changes` must be published before the page that writes it. The same holds for
+`pack`: an older page ignores the copy and leaves it behind, and a newer page brings it forward from
+`changes` or reads every document when it cannot.
 
 Firebase Auth identifies users; household membership controls Firestore access. Roles are `owner`
 and `member`; both can read/write household data. Every owner role may manage household metadata,
@@ -317,5 +321,4 @@ read/write batching only after the Core + Optional UX has shipped and its browse
 That tranche must preserve Firestore as the sole authority for live financial data, keep schema v20
 and split-cloud v13 readable throughout rollout, define rollback and mixed-client behavior, and pass
 emulator-backed conflict, failed-save recovery, and reload-persistence tests before migration.
-Its first part, cheaper reads and writes on the same document layout, is ADR #61. Opening the app still
-reads every document once.
+Its first parts, cheaper saves and cheaper opening on the same document layout, are ADR #61 and ADR #62.

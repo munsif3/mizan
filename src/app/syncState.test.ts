@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  cloudReason,
   isSyncProblem,
   sync,
   syncBadgeLabel,
@@ -24,6 +25,14 @@ describe("syncState", () => {
       expect(syncBadgeLabel(state)).toBe(badge);
       expect(isSyncProblem(state)).toBe(problem);
     }
+  });
+
+  it("explains a spent daily allowance and when it returns, whatever the season in California", () => {
+    const at = (time: string) => new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" }).format(new Date(time));
+    expect(cloudReason("Quota exceeded.", new Date("2026-12-29T11:56:45Z"))).toContain(at("2026-12-30T08:00:00Z"));
+    expect(cloudReason("[code=resource-exhausted]", new Date("2026-07-01T07:30:10Z"))).toContain(at("2026-07-02T07:00:00Z"));
+    expect(cloudReason("offline")).toBe("offline");
+    expect(isSyncProblem(sync.unsaved("Save failed: offline"))).toBe(true);
   });
 
   it("preserves the human message for tooltips and detail text", () => {

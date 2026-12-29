@@ -392,6 +392,24 @@ service cloud.firestore {
         );
     }
 
+    // The compressed copy of a revision that lets the app open without reading every
+    // row. It never holds settlements, whose own documents stay the only evidence.
+    match /households/{householdId}/snapshots/{revision}/pack/{partId} {
+      function validPart(data) {
+        return data.keys().hasOnly(["version", "part", "parts", "data", "updatedAt", "updatedBy"])
+          && data.version is string && data.version.size() > 0 && data.version.size() <= 160
+          && data.parts is int && data.parts >= 1 && data.parts <= 50
+          && data.part is int && data.part >= 0 && data.part < data.parts
+          && partId == string(data.part)
+          && data.data is bytes && data.data.size() > 0 && data.data.size() <= 900000
+          && data.updatedAt is string
+          && data.updatedBy == request.auth.uid;
+      }
+
+      allow read, delete: if isMember(householdId);
+      allow create, update: if isMember(householdId) && validPart(request.resource.data);
+    }
+
     match /users/{uid}/households/{householdId} {
       function validLinkAfter() {
         return existsAfter(metaPath(householdId))

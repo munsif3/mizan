@@ -807,6 +807,84 @@ test("steps from month to month without opening the picker", async ({ page }, te
   expect(problems).toEqual([]);
 });
 
+test("says when a change is not saved, why, and saves it on request", async ({ page }, testInfo) => {
+  await setupSoloHousehold(page, testInfo);
+  // What Firestore answers once the free daily allowance is gone.
+  await page.route(/documents:batchGet/, (route) => route.fulfill({
+    status: 429, contentType: "application/json",
+    body: JSON.stringify([{ error: { code: 429, message: "Quota exceeded.", status: "RESOURCE_EXHAUSTED" } }]),
+  }));
+  await activate(page.getByRole("button", { name: "Settings", exact: true }));
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings).toBeVisible();
+  await selectSettingsTab(settings, "accounts", "Accounts & rules");
+  await activate(settings.getByRole("button", { name: "Add account" }));
+  await enterText(settings.getByLabel("Account label"), "Everyday Checking");
+  await activate(settings.getByRole("button", { name: "Save account" }));
+  // Firestore tries five times before it gives up.
+  await expect(settings).toContainText("free cloud allowance is used up. It starts again on", { timeout: 45_000 });
+  await page.screenshot({ path: testInfo.outputPath("unsaved-change-in-settings.png") });
+  await activate(settings.getByRole("button", { name: "Close Settings" }));
+  const alert = page.locator(".workspace-alert").filter({ hasText: "Your last change is only on this page." });
+  await expect(alert).toContainText("free cloud allowance is used up. It starts again on");
+  await assertNoSeriousAxeViolations(page);
+  await page.screenshot({ path: testInfo.outputPath("unsaved-change.png") });
+
+  await page.unroute(/documents:batchGet/);
+  await activate(alert.getByRole("button", { name: "Try saving again" }));
+  await expect(alert).toHaveCount(0, { timeout: 15_000 });
+  await waitForCloudSave(page);
+  await page.reload();
+  await waitForWorkspace(page);
+  await activate(page.getByRole("button", { name: "Settings", exact: true }));
+  await expect(settings).toBeVisible();
+  await selectSettingsTab(settings, "accounts", "Accounts & rules");
+  await expect(settings.getByRole("group", { name: "Accounts" }).getByText("Everyday Checking", { exact: true })).toBeVisible();
+});
+
+test("reopens a large household from its packed copy", async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "The storage is the same on every screen.");
+  const emulator = "http://127.0.0.1:8280/v1/projects/demo-mizan/databases/(default)/documents";
+  const headers = { Authorization: "Bearer owner" };
+  const find = async (collectionId: string, field: string, value: string) => {
+    const response = await request.post(`${emulator}:runQuery`, { headers, data: { structuredQuery: {
+      from: [{ collectionId, allDescendants: true }],
+      where: { fieldFilter: { field: { fieldPath: field }, op: "EQUAL", value: { stringValue: value } } },
+    } } });
+    return (await response.json() as Array<{ document?: { name: string } }>).flatMap((item) => item.document?.name ?? []);
+  };
+  await setupSoloHousehold(page, testInfo);
+  await addAccounts(page, [{ label: "Everyday Checking" }]);
+  await openView(page, "Ledger");
+  await activate(page.locator(".page-actions").getByRole("button", { name: "Import activity" }));
+  await activate(page.getByRole("dialog", { name: "Import" }).getByRole("tab", { name: "CSV export" }));
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "large.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "Date,Description,Debit,Credit,Account",
+      ...Array.from({ length: 600 }, (_, index) => `${dayFirst(todayIso())},PACKED SHOP ${index},${100 + index}.25,,Everyday Checking`),
+    ].join("\n")),
+  });
+  const csvDialog = page.getByRole("dialog", { name: "Import CSV" });
+  await activate(csvDialog.getByRole("button", { name: /^Import 600 transactions/ }));
+  await activate(csvDialog.getByRole("button", { name: "Close", exact: true }));
+  await waitForCloudSave(page);
+
+  let row = "";
+  await expect.poll(async () => {
+    [row = ""] = await find("transactions", "description", "PACKED SHOP 7");
+    const revision = row.split("/transactions/")[0];
+    return row ? (await request.get(`${emulator.split("/v1/")[0]}/v1/${revision}/pack/0`, { headers })).status() : 0;
+  }, { timeout: 15_000 }).toBe(200);
+
+  // Take the row itself away: only the packed copy still has it.
+  expect((await request.delete(`${emulator.split("/v1/")[0]}/v1/${row}`, { headers })).ok()).toBe(true);
+  await page.reload();
+  await waitForWorkspace(page);
+  await openView(page, "Ledger");
+  await enterText(page.getByLabel("Search transactions"), "PACKED SHOP 7");
+  await expect(page.getByText("PACKED SHOP 7", { exact: true }).first()).toBeVisible();
+});
+
 test("counts the transfers to check and lets each answer be taken back", async ({ page }, testInfo) => {
   await setupSoloHousehold(page, testInfo);
   await addAccounts(page, [{ label: "Everyday Checking" }, { label: "Savings" }]);

@@ -9,8 +9,13 @@ const store = vi.hoisted(() => {
   const docs = new Map<string, Doc>();
   const listeners = new Set<{ path: string; notify: () => void }>();
   const bill = { reads: 0, writes: 0, deletes: 0 };
+  class FakeBytes {
+    constructor(readonly value: Uint8Array) {}
+    static fromUint8Array(value: Uint8Array) { return new FakeBytes(value.slice()); }
+    toUint8Array() { return this.value.slice(); }
+  }
   // Firestore hands fields back in its own order, never the order they were written in.
-  const copy = (value: unknown): unknown => Array.isArray(value)
+  const copy = (value: unknown): unknown => value instanceof FakeBytes ? value : Array.isArray(value)
     ? value.map(copy)
     : value && typeof value === "object"
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => b.localeCompare(a)).map(([key, item]) => [key, copy(item)]))
@@ -19,14 +24,15 @@ const store = vi.hoisted(() => {
     const data = docs.get(path);
     return { id: path.split("/").at(-1)!, ref: { path }, exists: () => Boolean(data), data: () => (data ? copy(data) : undefined) };
   };
-  const state = { failNextCommit: false };
+  const state = { failNextCommit: false, refusePack: false, stallPack: null as Promise<void> | null };
   return {
-    docs, bill, listeners, state, snapshot, copy,
+    docs, bill, listeners, state, snapshot, copy, FakeBytes,
     commit(writes: Array<{ path: string; data: Doc | null }>) {
       if (state.failNextCommit) {
         state.failNextCommit = false;
         throw new Error("Quota exceeded.");
       }
+      if (state.refusePack && writes.some(({ path }) => path.includes("/pack/"))) throw new Error("Missing or insufficient permissions.");
       for (const { path, data } of writes) {
         if (data) { docs.set(path, copy(data) as Doc); bill.writes += 1; }
         else { docs.delete(path); bill.deletes += 1; }
@@ -51,7 +57,7 @@ vi.mock("firebase/firestore", () => {
     return store.snapshot(target.path);
   };
   return {
-    collection: ref, doc: ref, getDoc,
+    Bytes: store.FakeBytes, collection: ref, doc: ref, getDoc,
     getDocs: async (target: { path: string }) => {
       const docs = [...store.docs.keys()]
         .filter((path) => path.startsWith(`${target.path}/`) && !path.slice(target.path.length + 1).includes("/"))
@@ -74,6 +80,7 @@ vi.mock("firebase/firestore", () => {
     runTransaction: async (_db: unknown, update: (transaction: unknown) => Promise<unknown>) => {
       const writes = collecting();
       await update({ ...writes, get: getDoc });
+      if (writes.writes.some(({ path }) => path.includes("/pack/"))) await store.state.stallPack;
       store.commit(writes.writes);
     },
     writeBatch: () => {
@@ -112,6 +119,24 @@ const sorted = (data: AppData, id: string, category: Transaction["category"]): A
 const resetBill = () => Object.assign(store.bill, { reads: 0, writes: 0, deletes: 0 });
 const settle = async () => { for (let turn = 0; turn < 40; turn += 1) await Promise.resolve(); };
 
+/** The current revision's; a device left open by an earlier test may still be packing an old one. */
+const packPaths = () => [...store.docs.keys()].filter((path) =>
+  path.startsWith(`households/home/snapshots/${String(store.docs.get(MANIFEST)?.activeRevision)}/pack/`));
+const packVersion = () => store.docs.get(packPaths()[0] ?? "")?.version;
+const savedVersion = () => store.docs.get(MANIFEST)?.versionToken;
+/** The packed copy is written after the work it follows, with real compression, so give it a moment. */
+const packedUpToDate = () => vi.waitFor(() => expect(packVersion()).toBe(savedVersion()), { timeout: 5_000 });
+
+/** What the household's own documents say, with no help from the packed copy. */
+async function rowByRow(): Promise<AppData> {
+  vi.stubGlobal("CompressionStream", undefined);
+  try {
+    return await device().load();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
 /** A second device that is open and listening, holding whatever it was last given. */
 async function openWindow(uid: string) {
   const repository = device(uid);
@@ -130,12 +155,118 @@ describe("what a household edit costs", () => {
     store.docs.clear();
     store.listeners.clear();
     await device().save(year(1800));
+    await packedUpToDate();
     resetBill();
+  });
+
+  it("opens 1,800 rows for a handful of reads", async () => {
+    const opened = await device().load();
+    // The version marker, one packed part, the settings, and a look for settlements.
+    expect(store.bill.reads).toBe(4);
+    expect(opened).toEqual(await rowByRow());
+    expect(store.bill.reads).toBeGreaterThan(1800);
+  });
+
+  it("adds only what changed since the packed copy when it opens", async () => {
+    const here = await openWindow("munsif");
+    await here.repository.save(sorted(sorted(here.data, "t1", "food"), "t2", "transport"));
+    expect(packVersion()).not.toBe(savedVersion());
+    resetBill();
+    const opened = await device("sara").load();
+    expect(store.bill.reads).toBe(7);
+    expect(opened).toEqual(await rowByRow());
+  });
+
+  it("refreshes the packed copy before catching up gets expensive", async () => {
+    const here = await openWindow("munsif");
+    let data = here.data;
+    for (let index = 0; index < 160; index += 1) data = sorted(data, `t${index}`, "food");
+    await here.repository.save(data);
+    await packedUpToDate();
+    for (let index = 200; index < 245; index += 1) {
+      data = sorted(data, `t${index}`, "transport");
+      await here.repository.save(data);
+    }
+    await settle();
+    resetBill();
+    const opened = await device("sara").load();
+    expect(store.bill.reads).toBeLessThan(60);
+    expect(opened).toEqual(await rowByRow());
+  });
+
+  it("reads the rows themselves when the packed copy is damaged, then replaces it", async () => {
+    const path = packPaths()[0]!;
+    store.docs.set(path, { ...store.docs.get(path)!, data: new store.FakeBytes(new Uint8Array([1, 2, 3])) });
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const opened = await device().load();
+    quiet.mockRestore();
+    expect(store.bill.reads).toBeGreaterThan(1800);
+    expect(opened.transactions).toHaveLength(1800);
+    await vi.waitFor(() => expect((store.docs.get(path)!.data as InstanceType<typeof store.FakeBytes>).value.length).toBeGreaterThan(3));
+    resetBill();
+    expect(await device().load()).toEqual(opened);
+    expect(store.bill.reads).toBe(4);
+  });
+
+  it("does not trust a packed copy the change list cannot bring up to date", async () => {
+    const path = packPaths()[0]!;
+    store.docs.set(path, { ...store.docs.get(path)!, version: "from_long_ago" });
+    const opened = await device().load();
+    expect(store.bill.reads).toBeGreaterThan(1800);
+    expect(opened).toEqual(await rowByRow());
+  });
+
+  it("opens from a packed copy newer than the marker it started with", async () => {
+    const here = await openWindow("munsif");
+    const old = store.docs.get(MANIFEST)!;
+    let data = here.data;
+    for (let index = 0; index < 160; index += 1) data = sorted(data, `t${index}`, "food");
+    await here.repository.save(data);
+    await packedUpToDate();
+    const latest = store.docs.get(MANIFEST)!;
+    store.docs.set(MANIFEST, old);
+    resetBill();
+    const opening = device("sara").load();
+    store.docs.set(MANIFEST, latest);
+    expect((await opening).transactions.filter((item) => item.category === "food")).toHaveLength(160);
+    expect(store.bill.reads).toBeLessThan(10);
+  });
+
+  it("keeps saving when the packed copy is refused, without trying again on every edit", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const path of packPaths()) store.docs.delete(path);
+    store.state.refusePack = true;
+    const here = await openWindow("munsif");
+    await vi.waitFor(() => expect(quiet).toHaveBeenCalledTimes(1));
+    let data = here.data;
+    for (let index = 0; index < 5; index += 1) {
+      data = sorted(data, `t${index}`, "food");
+      await here.repository.save(data);
+    }
+    await settle();
+    expect(quiet).toHaveBeenCalledTimes(1);
+    store.state.refusePack = false;
+    quiet.mockRestore();
+    expect((await rowByRow()).transactions.filter((item) => item.category === "food")).toHaveLength(5);
+  });
+
+  it("does not hold up a save while the packed copy is still being sent", async () => {
+    for (const path of packPaths()) store.docs.delete(path);
+    let finish = () => {};
+    store.state.stallPack = new Promise((resolve) => { finish = resolve; });
+    const here = await openWindow("munsif");
+    await settle();
+    await here.repository.save(sorted(here.data, "t3", "food"));
+    expect(packPaths()).toHaveLength(0);
+    expect((await rowByRow()).transactions.find((item) => item.id === "t3")?.category).toBe("food");
+    finish();
+    store.state.stallPack = null;
+    await vi.waitFor(() => expect(packPaths()).toHaveLength(1));
+    expect(await device("sara").load()).toEqual(await rowByRow());
   });
 
   it("sorts one row without reading or rewriting the other 1,800", async () => {
     const here = await openWindow("munsif");
-    expect(store.bill.reads).toBeGreaterThan(1800);
     resetBill();
 
     await here.repository.save(sorted(here.data, "t900", "food"));
@@ -259,6 +390,7 @@ describe("what a household edit costs", () => {
     await vi.waitFor(() => expect(here.updates).toBe(1));
     expect(here.data.settlements).toHaveLength(1);
     expect((await device().load()).settlements).toHaveLength(1);
+    expect((await rowByRow()).settlements).toHaveLength(1);
   });
 
   it("ends up identical everywhere after hundreds of mixed edits from two devices", async () => {
@@ -266,6 +398,7 @@ describe("what a household edit costs", () => {
     const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
     store.docs.clear();
     await device().save(year(240));
+    await packedUpToDate();
     const windows = [await openWindow("munsif"), await openWindow("sara")];
     for (let round = 0; round < 250; round += 1) {
       const mine = windows[random() < 0.5 ? 0 : 1]!;
@@ -285,9 +418,11 @@ describe("what a household edit costs", () => {
         mine.data = await mine.repository.load();
       }
       if (random() < 0.7) await settle();
+      if (round % 25 === 24) expect(await device().load()).toEqual(await rowByRow());
     }
     await settle();
-    const truth = await device().load();
+    const truth = await rowByRow();
+    expect(await device().load()).toEqual(truth);
     for (const window of windows) {
       expect(window.errors).toEqual([]);
       expect(await window.repository.load()).toEqual(truth);

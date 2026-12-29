@@ -1,4 +1,5 @@
 import {
+  Bytes,
   collection,
   deleteField,
   deleteDoc,
@@ -45,6 +46,7 @@ import type {
 import { loadLegacyManifestlessHousehold } from "./legacyManifestlessFirestoreAdapter";
 import { reportDiagnostic } from "../platform/diagnostics";
 import { appendChange, changesSince, planOrder, readChanges, sameDocument, type StoredDocs } from "./syncPlan";
+import { canPack, packDocs, shouldRepack, unpackDocs, type PackDebt } from "./snapshotPack";
 
 const META_DOC = "current";
 const SETTINGS_DOC = "current";
@@ -71,6 +73,10 @@ const SNAPSHOT_DATA_COLLECTIONS = [
   "merchantRules",
   "csvPresets",
 ] as const;
+
+/** Settlements are evidence nobody may rewrite, so they are always read from their own documents. */
+const PACKED_COLLECTIONS = SNAPSHOT_DATA_COLLECTIONS.filter((name) => name !== "settlements");
+const PACK_COLLECTION = "pack";
 
 // Obsolete revisions younger than this are left alone so cleanup never races an
 // in-flight publish from another device.
@@ -490,6 +496,10 @@ export class FirestoreHouseholdRepository implements DataRepository {
   private activeRevision = "";
   private loadedManifestVersion = "";
   private confirmed: ConfirmedHousehold | null = null;
+  /** The save the packed copy holds, as far as this device knows. */
+  private packedVersion = "";
+  private packFailed = false;
+  private packing: Promise<void> = Promise.resolve();
   private turn: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -557,8 +567,60 @@ export class FirestoreHouseholdRepository implements DataRepository {
     );
   }
 
-  /** Read a whole revision: one Firestore read for every document in the household. */
+  /** Read a whole revision: from its packed copy when that can be brought up to date, otherwise document by document. */
   private async loadRevision(manifest: Partial<CloudSnapshotManifest>, revision: string): Promise<AppData> {
+    const data = await this.loadPacked(manifest, revision) ?? await this.loadEveryDocument(manifest, revision);
+    this.packFailed = false;
+    this.repackLater();
+    return data;
+  }
+
+  /** The packed copy plus whatever changed since it was made, or null when it cannot be trusted to be complete. */
+  private async loadPacked(manifest: Partial<CloudSnapshotManifest>, revision: string): Promise<AppData | null> {
+    if (!canPack()) return null;
+    const before = { revision: this.activeRevision, version: this.loadedManifestVersion, confirmed: this.confirmed, packed: this.packedVersion };
+    try {
+      const stored = await getDocs(snapshotCollection(this.db, this.householdId, revision, PACK_COLLECTION));
+      if (!stored.docs.length) return null;
+      const packed = await unpackDocs(stored.docs.map((item) => {
+        const { version, part, parts, data } = item.data() as { version: string; part: number; parts: number; data: Bytes };
+        return { version, part, parts, bytes: data.toUint8Array() };
+      }), PACKED_COLLECTIONS);
+      if (!packed) return null;
+      const [settings, settlements] = await Promise.all([
+        getDoc(snapshotRef(this.db, this.householdId, revision)),
+        readCollection(snapshotCollection(this.db, this.householdId, revision, "settlements")),
+      ]);
+      if (!settings.exists()) return null;
+      this.activeRevision = revision;
+      this.loadedManifestVersion = packed.version;
+      this.packedVersion = packed.version;
+      this.confirmed = {
+        settings: settings.data() as CloudSettings,
+        docs: { ...packed.docs, settlements } as HouseholdDocs,
+        changes: readChanges(manifest.changes),
+      };
+      const data = await this.catchUp(manifest);
+      if (data) return data;
+      // Another device may have packed a save newer than the marker this load began with.
+      const latest = await getDoc(snapshotManifestRef(this.db, this.householdId));
+      const newer = (latest.data() ?? {}) as Partial<CloudSnapshotManifest>;
+      this.confirmed.changes = readChanges(newer.changes);
+      const caughtUp = await this.catchUp(newer);
+      if (caughtUp) return caughtUp;
+    } catch (error) {
+      // The documents are still there to read one by one, which also reports a real refusal.
+      reportDiagnostic("snapshot-pack-read", error);
+    }
+    this.activeRevision = before.revision;
+    this.loadedManifestVersion = before.version;
+    this.confirmed = before.confirmed;
+    this.packedVersion = before.packed;
+    return null;
+  }
+
+  /** One Firestore read for every document in the household. */
+  private async loadEveryDocument(manifest: Partial<CloudSnapshotManifest>, revision: string): Promise<AppData> {
     const revisionSnapshot = await getDoc(snapshotRef(this.db, this.householdId, revision));
     if (!revisionSnapshot.exists()) throw new Error("The active household snapshot is incomplete.");
     const settings = revisionSnapshot.data() as CloudSettings;
@@ -567,7 +629,50 @@ export class FirestoreHouseholdRepository implements DataRepository {
     this.activeRevision = revision;
     this.loadedManifestVersion = manifestVersion(manifest);
     this.confirmed = { settings, docs, changes: readChanges(manifest.changes) };
+    this.packedVersion = "";
     return data;
+  }
+
+  /** What opening would have to fetch on top of the packed copy this device knows about. */
+  private packDebt(confirmed: ConfirmedHousehold): PackDebt | null {
+    if (!this.packedVersion) return null;
+    if (this.packedVersion === this.loadedManifestVersion) return { docs: 0, saves: 0 };
+    const docs = changesSince(confirmed.changes, this.packedVersion, this.loadedManifestVersion);
+    if (!docs) return null;
+    return {
+      docs: docs.length,
+      saves: confirmed.changes.length - confirmed.changes.findIndex((change) => change.from === this.packedVersion),
+    };
+  }
+
+  /** Refresh the packed copy once the work in hand is done. Nobody waits for it and a failure only costs reads later. */
+  private repackLater(): void {
+    this.packing = this.packing.then(() => this.repack()).catch((error) => {
+      this.packFailed = true;
+      reportDiagnostic("snapshot-pack-write", error);
+    });
+  }
+
+  private async repack(): Promise<void> {
+    const copy = await this.inTurn(async () => {
+      const { confirmed, activeRevision: revision, loadedManifestVersion: version } = this;
+      if (!confirmed || !revision || this.packFailed || !canPack()) return null;
+      if (!shouldRepack(documentCount(confirmed.docs), this.packDebt(confirmed))) return null;
+      const docs = Object.fromEntries(PACKED_COLLECTIONS.map((name) => [name, confirmed.docs[name]]));
+      return { revision, version, parts: await packDocs(docs, version) };
+    });
+    if (!copy) return;
+    // Sent outside the queue, so a slow or refused copy never holds up a save. A transaction,
+    // because a plain batch is retried for ever while offline or out of allowance.
+    const now = new Date().toISOString();
+    await runTransaction(this.db, async (transaction) => {
+      for (const { bytes, ...part } of copy.parts) {
+        transaction.set(doc(snapshotCollection(this.db, this.householdId, copy.revision, PACK_COLLECTION), String(part.part)), {
+          ...part, data: Bytes.fromUint8Array(bytes), updatedAt: now, updatedBy: this.uid,
+        });
+      }
+    });
+    this.packedVersion = copy.version;
   }
 
   /**
@@ -658,6 +763,7 @@ export class FirestoreHouseholdRepository implements DataRepository {
     });
     this.loadedManifestVersion = manifest.versionToken;
     this.confirmed = { settings, docs, changes: manifest.changes ?? [] };
+    this.repackLater();
   }
 
   /** The manifest for one more save on the active revision, naming the documents it touched. */
@@ -687,6 +793,8 @@ export class FirestoreHouseholdRepository implements DataRepository {
     this.activeRevision = revision;
     this.loadedManifestVersion = manifest.versionToken;
     this.confirmed = { settings, docs, changes: [] };
+    this.packedVersion = "";
+    this.repackLater();
     // Best-effort GC of obsolete/abandoned revisions. Awaited so it is
     // deterministic, but never allowed to fail the save.
     await this.pruneStaleRevisions(new Set([revision, supersededRevision].filter(Boolean)))
@@ -746,7 +854,7 @@ export class FirestoreHouseholdRepository implements DataRepository {
 
   private async deleteRevision(revision: string): Promise<void> {
     const jobs: BatchJob[] = [];
-    for (const name of SNAPSHOT_DATA_COLLECTIONS) {
+    for (const name of [...SNAPSHOT_DATA_COLLECTIONS, PACK_COLLECTION]) {
       const ref = snapshotCollection(this.db, this.householdId, revision, name);
       const snapshot = await getDocs(ref);
       for (const docSnapshot of snapshot?.docs ?? []) jobs.push((batch) => batch.delete(doc(ref, docSnapshot.id)));

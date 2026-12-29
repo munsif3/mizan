@@ -21,6 +21,7 @@ const firestore = vi.hoisted(() => ({
 }));
 
 vi.mock("firebase/firestore", () => ({
+  Bytes: { fromUint8Array: (value: Uint8Array) => ({ toUint8Array: () => value }) },
   collection: (base: { path?: string }, ...parts: string[]) => ({ path: [base?.path, ...parts].filter(Boolean).join("/") }),
   deleteDoc: firestore.deleteDoc,
   deleteField: firestore.deleteField,
@@ -225,7 +226,7 @@ describe("Firestore household loading", () => {
     manifest = { ...manifest, updatedAt: "2026-07-12T01:00:00.000Z" };
     snapshotListener?.(docSnapshot(manifest));
     await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
-    expect(firestore.getDocs).toHaveBeenCalledTimes(readsAfterLoad + 13);
+    expect(firestore.getDocs).toHaveBeenCalledTimes(readsAfterLoad + 14);
   });
 
   it("rejects a stale save instead of overwriting a newer household revision", async () => {

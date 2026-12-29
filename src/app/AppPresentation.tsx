@@ -463,7 +463,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
   const [closingMonth, setClosingMonth] = useState("");
   const {
     data, view, setView, setMonth, privacy, setPrivacy, theme, setTheme, ledgerFilters, setLedgerFilters,
-    notice, householdMeta, syncStatus, auth, monthlyCloses, saveMonthlyClose, setMonthlyCloses, deviceRefused, reloadPage,
+    notice, householdMeta, syncStatus, setData, auth, monthlyCloses, saveMonthlyClose, setMonthlyCloses, deviceRefused, reloadPage,
   } = model.session;
   const {
     today, todayMonth, navigationMonths, currentMonth, summary, completedMonthSummaries, efficiency, queue, history, coverageRows, selectedMonthCompleteness, transferCandidates,
@@ -717,6 +717,12 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
           <Alert tone="danger" live className="workspace-alert">
             The security check did not accept this device, so new changes are not being saved.{" "}
             <button type="button" className="link-button" onClick={reloadPage}>Reload Mizan</button>
+          </Alert>
+        )}
+        {syncStatus.unsaved && !deviceRefused && (
+          <Alert tone="danger" live className="workspace-alert">
+            Your last change is only on this page. {syncStatus.message}{" "}
+            <button type="button" className="link-button" onClick={() => setData((previous) => ({ ...previous }))}>Try saving again</button>
           </Alert>
         )}
         {notice && (

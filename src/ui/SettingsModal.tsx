@@ -5,7 +5,7 @@ import {
   type SettingsTab,
   type SettingsTarget,
 } from "../app/settingsTarget";
-import { syncBadgeLabel, syncBadgeTone, type SyncState } from "../app/syncState";
+import { isSyncProblem, syncBadgeLabel, syncBadgeTone, type SyncState } from "../app/syncState";
 import type { AuthState } from "../auth/authStore";
 import type { Account, AppData, AssetHolding, Counterparty, CustomCategory, FixedCost, Member, MerchantRule } from "../domain/types";
 import type { HouseholdMeta, UserHouseholdLink } from "../household/types";
@@ -465,7 +465,7 @@ function SettingsBody({ model }: { model: SettingsModel }) {
           <StatusBadge tone={syncBadgeTone(sync.status)}>
             {syncBadgeLabel(sync.status)}
           </StatusBadge>
-          <span>Simple changes autosave; editors use Save</span>
+          <span>{isSyncProblem(sync.status) ? sync.status.message : "Simple changes autosave; editors use Save"}</span>
         </span>
       }
     >

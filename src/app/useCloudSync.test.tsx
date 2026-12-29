@@ -206,6 +206,7 @@ describe("useCloudSync", () => {
     expect(syncStates.at(-1)).toEqual({
       kind: "error",
       message: "Save failed: network unavailable",
+      unsaved: true,
     });
 
     await act(async () => setData(dataWith("recovered-edit")));

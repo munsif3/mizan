@@ -6,6 +6,7 @@ import {
   type RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
 import {
+  Bytes,
   collection,
   deleteDoc,
   deleteField,
@@ -557,6 +558,47 @@ describe("Firestore household authorization", () => {
     expect((await repositoryFor("owner").load()).transactions.some((item) => item.id === "t7")).toBe(true);
     await member.save(edited);
     expect((await repositoryFor("owner").load()).transactions).toEqual(edited.transactions);
+  });
+
+  it("keeps the packed copy to members, stamped by its writer, and opens the app from it", async () => {
+    const owner = environment.authenticatedContext("owner").firestore();
+    const stranger = environment.authenticatedContext("stranger").firestore();
+    const path = (part: string) => `households/${HOUSEHOLD_ID}/snapshots/rev_1/pack/${part}`;
+    const part = { version: "v1", part: 0, parts: 1, data: Bytes.fromUint8Array(new Uint8Array([1, 2, 3])), updatedAt: "2026-12-29T00:00:00.000Z", updatedBy: "owner" };
+
+    await assertSucceeds(setDoc(doc(owner, path("0")), part));
+    await assertSucceeds(getDocs(collection(owner, `households/${HOUSEHOLD_ID}/snapshots/rev_1/pack`)));
+    await assertFails(getDocs(collection(stranger, `households/${HOUSEHOLD_ID}/snapshots/rev_1/pack`)));
+    await assertFails(getDoc(doc(stranger, path("0"))));
+    await assertFails(setDoc(doc(stranger, path("0")), { ...part, updatedBy: "stranger" }));
+    await assertFails(deleteDoc(doc(stranger, path("0"))));
+    await assertFails(setDoc(doc(owner, path("0")), { ...part, updatedBy: "someone-else" }));
+    await assertFails(setDoc(doc(owner, path("1")), part));
+    await assertFails(setDoc(doc(owner, path("0")), { ...part, note: "extra" }));
+    await assertFails(setDoc(doc(owner, path("0")), { ...part, data: "text" }));
+    await assertFails(setDoc(doc(owner, path("0")), { ...part, data: Bytes.fromUint8Array(new Uint8Array(900_001)) }));
+    await assertSucceeds(deleteDoc(doc(owner, path("0"))));
+
+    const open = () => new FirestoreHouseholdRepository(
+      environment.authenticatedContext("owner").firestore() as unknown as Firestore, HOUSEHOLD_ID, "owner",
+    );
+    const start = emptyData();
+    start.transactions = Array.from({ length: 600 }, (_, index): Transaction => ({
+      id: `t${index}`, date: "2026-06-15", description: `CAF\u00c9 ${index}`, amount: 100 + index / 100, category: "uncategorized",
+      beneficiary: { type: "unassigned" }, account: "TEST 0001", note: "", source: "imported", direction: "debit", kind: "expense",
+    }));
+    const first = open();
+    await first.save(start);
+    const revision = (await getDoc(doc(owner, `households/${HOUSEHOLD_ID}/snapshotManifest/current`))).data()!.activeRevision as string;
+    const packed = collection(owner, `households/${HOUSEHOLD_ID}/snapshots/${revision}/pack`);
+    await vi.waitFor(async () => expect((await getDocs(packed)).size).toBe(1), { timeout: 5_000 });
+
+    // Take a row away behind the app's back: only a device that opened from the packed copy still has it.
+    await environment.withSecurityRulesDisabled((context) =>
+      deleteDoc(doc(context.firestore(), `households/${HOUSEHOLD_ID}/snapshots/${revision}/transactions/t3`)));
+    const edited = await open().load();
+    expect(edited.transactions).toHaveLength(600);
+    expect(edited.transactions[7]).toEqual(start.transactions[7]);
   });
 
   it("rejects poison-pill schema versions and oversized documents", async () => {

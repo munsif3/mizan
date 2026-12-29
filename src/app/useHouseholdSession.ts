@@ -18,7 +18,7 @@ import {
   saveUserProfile,
 } from "../household/firestoreRepository";
 import { hasLocalFinancialData } from "../household/households";
-import { sync, type SyncState } from "./syncState";
+import { cloudReason, sync, type SyncState } from "./syncState";
 import { migrateView, readLocalConvenience, writeLocalConvenience, type PersistedView } from "./localConvenience";
 import { EMPTY_LEDGER_FILTERS, useBrowserPreferences } from "./useBrowserPreferences";
 import type { HouseholdMeta, UserHouseholdLink } from "../household/types";
@@ -237,9 +237,9 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
         const message = (error as Error).message;
         if (/permission/i.test(message)) await checkDevice();
         if (cancelled) return;
-        setBootstrapError(message);
+        setBootstrapError(cloudReason(message));
         setBootstrapPhase("error");
-        setSyncStatus(sync.error(`Could not load household: ${message}`));
+        setSyncStatus(sync.error(`Could not load household: ${cloudReason(message)}`));
       }
     })();
     return () => {

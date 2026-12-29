@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { AppData, Settlement, MonthlyClose } from "../domain/types";
 import { saveAuthoritativeData, type DataRepository } from "../storage/repository";
-import { sync, type SyncState } from "./syncState";
+import { cloudReason, sync, type SyncState } from "./syncState";
 
 export type ConflictResolution = "keep-local" | "keep-remote";
 
@@ -105,7 +105,7 @@ export function useCloudSync({
             }
           }
           if (REFUSED.test(message)) void checkDevice();
-          if (version === saveVersion.current) setSyncStatus(sync.error(`Save failed: ${message}`));
+          if (version === saveVersion.current) setSyncStatus(sync.unsaved(`Save failed: ${cloudReason(message)}`));
         });
     }, 250);
     saveTimer.current = timer;
@@ -142,7 +142,7 @@ export function useCloudSync({
           });
           return;
         }
-        setSyncStatus(sync.error(`Sync failed: ${message}`));
+        setSyncStatus(sync.error(`Sync failed: ${cloudReason(message)}`));
       },
       { skipInitial: true },
     );
@@ -192,7 +192,7 @@ export function useCloudSync({
             // Fall through to the generic failure message.
           }
         }
-        setSyncStatus(sync.error(`Save failed: ${message}`));
+        setSyncStatus(sync.unsaved(`Save failed: ${cloudReason(message)}`));
       });
   }, [clearUndo, setData, setSyncStatus]);
 
