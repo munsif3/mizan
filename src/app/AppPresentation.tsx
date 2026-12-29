@@ -1,4 +1,4 @@
-import type { ComponentProps, Dispatch, SetStateAction } from "react";
+import type { ComponentProps, CSSProperties, Dispatch, SetStateAction } from "react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Eye, EyeOff, Moon, Settings, Sun } from "lucide-react";
 import { monthOf } from "../domain/dates";
@@ -219,13 +219,6 @@ const VIEW_TITLES: Record<View, string> = {
   trend: "Trend",
 };
 
-const VIEW_DESCRIPTIONS: Record<View, string> = {
-  balance: "One clear reading of this month and what needs attention next.",
-  sort: "Teach new merchants their purpose and who they were for.",
-  ledger: "Filter, inspect, and edit every statement-backed row.",
-  trend: "Save-rate trend and month-by-month movement.",
-};
-
 function SettingsOverlays({ model }: { model: AppPresentationModel }) {
   const {
     auth, repository, data, setData, legacyPresent, householdMeta, availableHouseholds, syncStatus,
@@ -355,9 +348,9 @@ function HouseholdGate({ model }: { model: AppPresentationModel }) {
 
   return (
     <main className="app onboarding">
-      <section className={`home-hero tight onboard-wide auth-gate${failedBootstrap ? " auth-gate-failed" : ""}`}>
+      <section className="home-hero onboard-wide auth-gate">
         <div className="onboard-intro">
-          <div className="wordmark"><span className="wordmark-mark">M</span><span>Mizan</span></div>
+          <div className="wordmark"><img src="/icons/icon-192.png" alt="" /><span>Mizan</span></div>
           <h1>{needsHousehold ? "Choose a Firestore household" : failedBootstrap ? "We couldn’t open this household" : "Getting Mizan ready"}</h1>
           <p>
             {needsHousehold
@@ -556,6 +549,10 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
     setCatchUpOpen(false);
     setView("balance");
   }, [model.phone?.status?.openedFromAlert, setView]);
+  // A new page starts at its top instead of wherever the last one was scrolled to.
+  useEffect(() => {
+    document.documentElement.scrollTop = 0;
+  }, [booksOpen, catchUpOpen, closingMonth, view]);
   const openSettings = (target: SettingsTarget = DEFAULT_SETTINGS_TARGET) =>
     setModal({ kind: "settings", target });
   const openModal = (kind: SimpleModalKind) => setModal({ kind });
@@ -659,7 +656,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
               ) : (
                 <button
                   type="button"
-                  className={`sync-chip view-sync-chip ${syncHasError ? "sync-error" : ""}`}
+                  className={`sync-chip ${syncHasError ? "sync-error" : ""}`}
                   title={syncStatus.message}
                   onClick={() => openSettings({ tab: "sync", section: "access" })}
                 >
@@ -672,7 +669,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
                 {data.settings.members.map((member) => (
                   <span
                     className="member-avatar"
-                    style={{ background: member.color }}
+                    style={{ "--person": member.color } as CSSProperties}
                     title={member.name}
                     key={member.id}
                   >
@@ -698,15 +695,13 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
 
           {(view === "ledger" || view === "trend") && (
             <PageHeader
-              eyebrow={data.settings.members.map((member) => member.name).join(" + ") || "Household"}
               title={VIEW_TITLES[view]}
-              description={VIEW_DESCRIPTIONS[view]}
-              actions={view === "ledger" ? (
+              actions={view === "ledger" && (
                 <>
-                  <Button variant="secondary" onClick={() => openImport()}>Import activity</Button>
-                  <Button variant="primary" onClick={() => openModal("manual")}>Add transaction</Button>
+                  <Button variant="secondary" aria-label="Import activity" onClick={() => openImport()}>Import</Button>
+                  <Button variant="primary" aria-label="Add transaction" onClick={() => openModal("manual")}>Add</Button>
                 </>
-              ) : null}
+              )}
             />
           )}
 
@@ -854,6 +849,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
             <HistoryView
               rows={history}
               currentMonth={currentMonth}
+              runningMonth={todayMonth}
               targetSaveRate={summary.targetSaveRate}
               money={money}
               percent={percent}

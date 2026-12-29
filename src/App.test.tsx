@@ -105,7 +105,7 @@ describe("UI render smoke", () => {
         onOpenBooks={() => {}}
       />,
     );
-    expect(html).toContain("You&#x27;ve saved");
+    expect(html).toContain(" your promise</span></h1>");
     expect(html).toContain("How this adds up");
     expect(html).not.toContain("income, accounted for");
     expect(html).not.toContain("Bring transactions up to date");
@@ -189,7 +189,7 @@ describe("UI render smoke", () => {
       />,
     );
     expect(Math.round(confirmed.incomeTotal)).toBe(409_275);
-    expect(home).toContain(`LKR ${Math.round(confirmed.projectedSaved).toLocaleString("en-US")}`);
+    expect(home).toContain(`<wbr/>${Math.round(confirmed.projectedSaved).toLocaleString("en-US")}</span>`);
   });
 
   it("pauses the forecast when the current month has no activity", () => {
@@ -208,7 +208,7 @@ describe("UI render smoke", () => {
       />,
     );
     expect(html).toContain("hasn&#x27;t been measured yet");
-    expect(html).not.toContain("You&#x27;ve saved");
+    expect(html).not.toContain("your promise");
   });
 
   it("renders the ledger without the sort queue and keeps accessible row actions", () => {

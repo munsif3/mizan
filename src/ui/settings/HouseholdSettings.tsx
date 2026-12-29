@@ -730,7 +730,7 @@ export function HouseholdSettings({
                       </label>
                     </div>
 
-                    <div className="deposit-section deposit-timing-section">
+                    <div className="deposit-section">
                       <div className="deposit-section-heading">
                         <span>3</span>
                         <div>

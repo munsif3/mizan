@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { Check, Upload } from "lucide-react";
 import { closingDayForAccount, computeAccountCoverage, monthCompleteness, type AccountCoverageRow } from "../domain/accountCoverage";
 import { dayInMonth, isoDateOf, monthName } from "../domain/dates";
@@ -94,10 +95,10 @@ function CoverageRow({
   const initial = member?.name.trim().charAt(0).toUpperCase() || row.ownerLabel.trim().charAt(0).toUpperCase() || "?";
   const behind = row.status !== "current";
   return (
-    <article className={`catch-up-account-row ${behind ? "behind" : "current"}`} data-account-id={row.account.id}>
+    <article className="catch-up-account-row" data-account-id={row.account.id}>
       <span
-        className="catch-up-owner-avatar"
-        style={{ background: member?.color ?? "var(--ql-brand)" }}
+        className="member-avatar"
+        style={{ "--person": member?.color } as CSSProperties}
         title={row.ownerLabel}
         aria-label={row.ownerLabel}
       >

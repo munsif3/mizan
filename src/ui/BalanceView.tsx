@@ -8,15 +8,6 @@ import { closeBlockers, useHomeViewModel, type HomeViewModel, type HomeViewProps
 import { CashCard } from "./CashCard";
 import { PhoneCard, PhoneQuestion } from "./PhoneCard";
 
-function ordinal(day: number): string {
-  const remainder = day % 100;
-  if (remainder >= 11 && remainder <= 13) return `${day}th`;
-  if (day % 10 === 1) return `${day}st`;
-  if (day % 10 === 2) return `${day}nd`;
-  if (day % 10 === 3) return `${day}rd`;
-  return `${day}th`;
-}
-
 export function BalanceConfidenceChip({
   rows,
   hasActivity,
@@ -55,172 +46,104 @@ export function BalanceConfidenceChip({
   );
 }
 
-function Segment({
-  className,
-  label,
-  value,
-  income,
-  money,
-  hidden,
-}: {
-  className: string;
-  label: string;
-  value: number;
-  income: number;
-  money: (value: number) => string;
-  hidden: boolean;
-}) {
-  const width = income > 0 ? Math.max(0, Math.min(100, value / income * 100)) : 0;
-  const showLabel = width >= 9;
-  return (
-    <div
-      role="img"
-      aria-label={`${label}: ${hidden ? "financial value hidden" : money(value)}`}
-      className={`accounted-segment ${className}${showLabel ? "" : " compact"}`}
-      style={{ "--segment-width": `${width}%` } as CSSProperties}
-    >
-      {showLabel && (
-        <>
-          <span>{label}</span>
-          <strong><MoneyValue formatted={money(value)} hidden={hidden} /></strong>
-        </>
-      )}
-    </div>
-  );
-}
-
+/** This month's income, split into parts that add up to it. Spending nobody has read stays a hollow box, never a guess. */
 function AccountedForBar({ model }: { model: HomeViewModel }) {
-  const { s, hasActivity, measurementExposure: exposure, money, financialValuesHidden } = model;
+  const { s, hasActivity, measurementExposure: exposure, money, financialValuesHidden: hidden } = model;
+  const amount = (value: number) => <MoneyValue formatted={money(value)} hidden={hidden} />;
   const overPlan = Math.max(0, s.totalSpend - s.targetSpend);
   const spent = Math.max(0, s.attribution.recordedSpend);
   const saved = Math.max(0, s.projectedSaved);
-  const plannedLeft = Math.max(0, Math.max(0, s.targetSpend - s.totalSpend) - exposure.amount);
-  const leftInPlan = Math.max(
-    0,
-    plannedLeft + (s.incomeTotal - spent - exposure.amount - plannedLeft - saved),
-  );
-  const exposureWidth = s.incomeTotal > 0
-    ? Math.max(0, Math.min(100, exposure.amount / s.incomeTotal * 100))
-    : 0;
+  const toCome = Math.max(0, s.incomeTotal - spent - s.projectedSaved);
+  // Whatever has not been read can only have come out of what looks saved.
+  const unread = Math.min(exposure.amount, saved);
+  const parts = [
+    { key: "spent", label: s.isCurrentMonth ? "Spent so far" : "Spent", value: spent, drawn: spent },
+    { key: "to-come", label: s.isCurrentMonth ? "Still to come at this pace" : "Planned, not seen yet", value: toCome, drawn: toCome },
+    { key: "saved", label: s.isCurrentMonth ? "On pace to save" : "Saved", value: saved, drawn: saved - unread },
+  ].filter((part) => part.value > 0);
+  const width = (value: number) => ({
+    "--segment-width": `${s.incomeTotal > 0 ? Math.max(0, Math.min(100, value / s.incomeTotal * 100)) : 0}%`,
+  } as CSSProperties);
 
   return (
     <section className="accounted-card" aria-label="Income accounted for">
-      <span className="mz-eyebrow">
-        <MoneyValue formatted={money(s.incomeTotal)} hidden={financialValuesHidden} /> income, accounted for
-      </span>
+      <p className="mz-body"><strong>{amount(s.incomeTotal)}</strong> income</p>
       {!hasActivity ? (
         <div className="accounted-bar entirely-unmeasured">
           <span className="sr-only">No activity has been measured</span>
           <div className="accounted-segment unmeasured full" />
         </div>
-      ) : overPlan > 0 ? (
-        <div className="accounted-bar over-plan">
-          <div className="accounted-segment danger full">
-            <span>Over the plan by</span>
-            <strong><MoneyValue formatted={money(overPlan)} hidden={financialValuesHidden} /></strong>
-          </div>
-        </div>
       ) : (
-        <div className="accounted-bar">
-          <Segment
-            className="spent"
-            label="Spent"
-            value={spent}
-            income={s.incomeTotal}
-            money={money}
-            hidden={financialValuesHidden}
-          />
-          {exposure.amount > 0 && (
-            <div
-              role="img"
-              aria-label="Unmeasured spending bound"
-              className="accounted-segment unmeasured"
-              style={{ "--segment-width": `${exposureWidth}%` } as CSSProperties}
-            />
-          )}
-          <Segment
-            className="left-in-plan"
-            label="Left in plan"
-            value={leftInPlan}
-            income={s.incomeTotal}
-            money={money}
-            hidden={financialValuesHidden}
-          />
-          <Segment
-            className="saved"
-            label="Saved"
-            value={saved}
-            income={s.incomeTotal}
-            money={money}
-            hidden={financialValuesHidden}
-          />
-        </div>
+        <>
+          <div className="accounted-bar">
+            {parts.map((part) => (
+              <div
+                key={part.key}
+                role="img"
+                aria-label={`${part.label}: ${hidden ? "financial value hidden" : money(part.value)}`}
+                className={`accounted-segment ${part.key}`}
+                style={width(part.drawn)}
+              />
+            ))}
+            {unread > 0 && (
+              <div role="img" aria-label="Spending that may be missing" className="accounted-segment unmeasured" style={width(unread)} />
+            )}
+          </div>
+          <dl className="accounted-parts">
+            {parts.map((part) => <div key={part.key} className={part.key}><dt>{part.label}</dt><dd>{amount(part.value)}</dd></div>)}
+            {exposure.amount > 0 && (
+              <div className="unmeasured">
+                <dt>Not read yet, so it may be missing</dt>
+                <dd>{exposure.accounts.some((row) => row.status === "missing") ? "at least" : "up to"} {amount(exposure.amount)}</dd>
+              </div>
+            )}
+          </dl>
+          {overPlan > 0 && <p className="accounted-over">Over the plan by {amount(overPlan)}</p>}
+        </>
       )}
-      <div className="accounted-legend">
-        <span className="accounted-hollow-swatch" aria-hidden="true" />
-        <span>
-          The empty box is spending Mizan believes exists but has <strong>not read</strong>. It is drawn hollow on
-          purpose — it is never filled in with an estimate.
-        </span>
-      </div>
     </section>
   );
 }
 
-function Verdict({ model }: { model: HomeViewModel }) {
-  const {
-    s, solo, hasActivity, money, financialValuesHidden, measurementExposure: exposure, dataNeedsUpdate: behind,
-  } = model;
-  const promised = s.incomeTotal * s.targetSaveRate / 100;
-  const exposedAccount = exposure.accounts[0];
-  const missingBasis = exposure.accounts.some((row) => row.status === "missing");
-
+/** What the scales assume and what they have not read. */
+function Boundary({ model }: { model: HomeViewModel }) {
+  const { s, hasActivity, money, financialValuesHidden, measurementExposure: exposure, dataNeedsUpdate: behind } = model;
+  if (!hasActivity) return null;
+  const exposed = exposure.accounts[0];
+  const provisional = !s.isCurrentMonth && !model.completeness.complete;
   return (
-    <div className="balance-verdict">
-      <h1 className="mz-display-xl">
-        {!hasActivity ? (
-          <>{fullMonthLabel(s.month)} hasn&apos;t been measured yet.</>
-        ) : (
-          <>
-            You&apos;ve saved{" "}
-            <MoneyValue className="balance-saved-value" formatted={money(s.projectedSaved)} hidden={financialValuesHidden} />
-            {" "}of the{" "}
-            <MoneyValue className="balance-promised-value" formatted={money(promised)} hidden={financialValuesHidden} />
-            {" "}you promised {solo ? "yourself" : "each other"}.
-          </>
-        )}
-      </h1>
-      {hasActivity && (
-        <p className="balance-boundary mz-body-l">
-          {!s.isCurrentMonth && !model.completeness.complete && "Provisional totals. "}
-          Measured, not projected — every rupee above traces to a line in your ledger dated on or before{" "}
-          <strong>{dayLabel(s.latestTransactionDate)}</strong>.
-          {behind && exposedAccount && exposure.amount > 0 && (
-            <>
-              {" "}{exposedAccount.ownerLabel}&apos;s {exposedAccount.account.label}{" "}
-              {exposedAccount.status === "missing"
-                ? "has never been confirmed"
-                : `hasn't been read since the ${ordinal(Number(exposedAccount.throughDate.slice(8, 10)))}`}
-              , so {missingBasis ? "at least" : "up to"}{" "}
-              <strong className="balance-exposure-value">
-                <MoneyValue formatted={money(exposure.amount)} hidden={financialValuesHidden} />
-              </strong>{" "}
-              of spending may still be missing.
-            </>
-          )}
-          {behind && (!exposedAccount || exposure.amount === 0) && " Account coverage is incomplete; spending may still be missing."}
+    <>
+      <p className="balance-boundary">
+        {s.isCurrentMonth && <>If {monthName(s.month)} carries on like this. </>}
+        {provisional && "Provisional totals. "}
+        Counted up to {dayLabel(s.latestTransactionDate)}.
+      </p>
+      {behind && (
+        <p className="balance-unread">
+          <span className="accounted-hollow-swatch" aria-hidden="true" />
+          <span>
+            {exposed && exposure.amount > 0 ? (
+              <>
+                {exposed.ownerLabel}&apos;s {exposed.account.label}{" "}
+                {exposed.status === "missing" ? "hasn't been read yet" : `hasn't been read since ${dayLabel(exposed.throughDate)}`}.{" "}
+                {exposure.accounts.some((row) => row.status === "missing") ? "At least" : "Up to"}{" "}
+                <MoneyValue formatted={money(exposure.amount)} hidden={financialValuesHidden} /> of spending may be missing.
+              </>
+            ) : "Some accounts aren't up to date, so spending may be missing."}
+          </span>
         </p>
       )}
-    </div>
+    </>
   );
 }
 
-/** The only thing Balance asks for. Everything else waits in The Books. */
-function NextStepCard({ model }: { model: HomeViewModel }) {
+/** The only thing Balance asks for, unless the phone has a question: then this one waits its turn, unfilled. */
+function NextStepCard({ model, quiet }: { model: HomeViewModel; quiet: boolean }) {
   const { monthlyClose: close, onOpenMonthlyClose, onOpenImport } = model;
   if (!close || !onOpenMonthlyClose) return null;
   const month = monthName(close.month);
   const { stage, completeness, questionCount, nextDate } = close;
+  const variant = quiet ? "secondary" : "primary";
 
   if (stage === "closed" || stage === "wait") {
     return (
@@ -257,7 +180,7 @@ function NextStepCard({ model }: { model: HomeViewModel }) {
           </ul>
         )}
         <div className="balance-action-buttons">
-          <Button variant="primary" onClick={onOpenImport}>Upload statements</Button>
+          <Button variant={variant} onClick={onOpenImport}>Upload statements</Button>
           {missing.length > 0 && (
             <button type="button" className="link-button" onClick={onOpenMonthlyClose}>Don&apos;t have one?</button>
           )}
@@ -275,7 +198,7 @@ function NextStepCard({ model }: { model: HomeViewModel }) {
         <h2 className="mz-display-m">{blocker.title}</h2>
         <p className="mz-body">{blocker.body}</p>
         <div className="balance-action-buttons">
-          <Button variant="primary" onClick={blocker.target.onSelect}>{blocker.target.label}</Button>
+          <Button variant={variant} onClick={blocker.target.onSelect}>{blocker.target.label}</Button>
         </div>
       </section>
     );
@@ -293,7 +216,7 @@ function NextStepCard({ model }: { model: HomeViewModel }) {
           : `One page${completeness.complete ? "" : ", marked provisional"}, then ${month} is closed.`}
       </p>
       <div className="balance-action-buttons">
-        <Button variant="primary" onClick={onOpenMonthlyClose}>
+        <Button variant={variant} onClick={onOpenMonthlyClose}>
           {stage === "questions" ? "Start" : `Read ${month}`}
         </Button>
       </div>
@@ -320,15 +243,11 @@ function SettleUpCard({
             {transfer.fromName} owes {transfer.toName}{" "}
             <strong><MoneyValue formatted={model.money(transfer.amount)} hidden={model.financialValuesHidden} /></strong>.
           </p>
-          <p className="mz-body-s">
-            This comes from recorded responsibility and who actually paid. Settling later writes a transfer to the
-            ledger — it doesn&apos;t alter either month.
-          </p>
           <div className="balance-settle-actions">
             {model.onMarkSettled && (
-              <Button variant="primary" onClick={() => void model.onMarkSettled!(transfer)}>Mark settled</Button>
+              <Button variant="secondary" onClick={() => void model.onMarkSettled!(transfer)}>Mark settled</Button>
             )}
-            <Button variant="secondary" onClick={onOpenBooks}>See the working</Button>
+            <button type="button" className="link-button" onClick={onOpenBooks}>See the working</button>
             {model.canUndoLastSettlement && model.onUndoLastSettlement && (
               <button type="button" className="link-button" onClick={() => void model.onUndoLastSettlement!()}>
                 Undo last settlement
@@ -391,10 +310,17 @@ function BalanceContent({
     phone: reader, money: model.money, hidden: Boolean(model.financialValuesHidden), onOpen: () => onOpenPhone?.(),
   });
   return (
-    <main className="balance-view">
+    <div className="balance-view">
+      <BalanceInstrument
+        summary={s}
+        hasActivity={model.hasActivity}
+        money={model.money}
+        financialValuesHidden={Boolean(model.financialValuesHidden)}
+      >
+        <Boundary model={model} />
+      </BalanceInstrument>
       {phone && onOpenPhone && <PhoneQuestion {...phoneProps(phone)} />}
-      <NextStepCard model={model} />
-      <Verdict model={model} />
+      <NextStepCard model={model} quiet={Boolean(phone?.reading?.questions.length)} />
       {cash && <CashCard {...cash} />}
       {phone && onOpenPhone && <PhoneCard {...phoneProps(phone)} />}
       <SettleUpCard model={model} onOpenBooks={onOpenBooks} />
@@ -402,18 +328,9 @@ function BalanceContent({
         title="How this adds up"
         summary={`${monthName(s.month)} is ${completeness.complete ? "complete" : s.isCurrentMonth ? "still in progress" : "provisional"}`}
       >
-        <div className="balance-main">
-          <BalanceInstrument
-            summary={s}
-            history={model.history}
-            money={model.money}
-            percent={model.percent}
-            financialValuesHidden={model.financialValuesHidden}
-          />
-          <AccountedForBar model={model} />
-        </div>
-        <section className="home-panel" aria-label="Selected month completeness">
-          <span className="mz-eyebrow">{fullMonthLabel(s.month)} · {completeness.complete ? "complete" : "provisional"}</span>
+        <AccountedForBar model={model} />
+        <section aria-label="Selected month completeness">
+          <h3>{fullMonthLabel(s.month)} · {completeness.complete ? "complete" : "provisional"}</h3>
           <p className="mz-body-s">{monthCompletenessLabel(completeness)}</p>
           {completeness.rows.length > 0 && (
             <div className="coverage-list">
@@ -430,7 +347,7 @@ function BalanceContent({
         </section>
       </Disclosure>
       <button type="button" className="link-button balance-books-link" onClick={onOpenBooks}>Open the books</button>
-    </main>
+    </div>
   );
 }
 

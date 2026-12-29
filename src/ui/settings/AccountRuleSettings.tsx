@@ -171,7 +171,7 @@ export function AccountRuleSettings({
             </Button>
           </div>
           {data.accounts.length > 0 && (
-            <div className="commitment-list" role="list" aria-label="Accounts">
+            <div className="commitment-list" role="group" aria-label="Accounts">
               {data.accounts.map((account) => (
                 <article className="fixed-cost-card" id={`settings-item-${account.id}`} key={account.id}>
                   <header className="fixed-cost-card-header">

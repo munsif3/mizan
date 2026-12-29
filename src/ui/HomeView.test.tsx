@@ -150,7 +150,7 @@ describe("HomeView spending attribution", () => {
     });
 
     expect(container.textContent).toContain("Where the money went");
-    expect(container.textContent).toContain("By purpose");
+    expect(container.textContent).toContain("recorded, by purpose");
     expect(container.textContent).toContain('Has no "who" yet');
     expect(container.textContent).toContain("Planned, not yet seen in a statement");
     expect(container.querySelector(".who-purpose-split")?.textContent).toContain("Household Hidden");
@@ -276,9 +276,10 @@ describe("HomeView spending attribution", () => {
       />,
     ));
 
-    // The measured verdict stays visible and states the stale account boundary.
-    expect(container.textContent).toContain("You've saved");
-    expect(container.textContent).toContain("Measured, not projected");
+    // The verdict stays visible, is called a forecast, and states the stale account boundary.
+    expect(container.querySelector(".balance-instrument h1")?.textContent).toBe("Hidden ahead of your promise");
+    expect(container.querySelector(".balance-instrument")?.textContent).toContain("On pace to save");
+    expect(container.textContent).not.toContain("Measured, not projected");
     await act(async () => root?.render(
       <BooksView
         summary={summary}
@@ -542,8 +543,8 @@ describe("HomeView spending attribution", () => {
     });
 
     // Verdict copy drops the shared-household framing and the settle-up card.
-    expect(container.textContent).toContain("you promised yourself");
-    expect(container.textContent).not.toContain("you promised each other");
+    expect(container.textContent).toContain("your promise");
+    expect(container.textContent).not.toContain("each other");
     expect(container.querySelector(".balance-settle-card")).toBeNull();
 
     await act(async () => root?.render(
@@ -559,7 +560,7 @@ describe("HomeView spending attribution", () => {
     ));
 
     expect(container.textContent).toContain("Where the money went");
-    expect(container.textContent).toContain("By purpose");
+    expect(container.textContent).toContain("recorded, by purpose");
     expect(container.textContent).not.toContain("Who spent what");
     expect([...container.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Settle-up")).toBe(false);
     expect(container.textContent).not.toContain("Member statements");

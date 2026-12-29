@@ -3,13 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { computeMonthSummary, type MonthSummary } from "../domain/summary";
 import { emptyData } from "../storage/schema";
-import {
-  BALANCE_INSTRUMENT_GEOMETRY,
-  BalanceInstrument,
-  balanceInstrumentFits,
-  balanceInstrumentTilt,
-  minimumBalanceInstrumentWidth,
-} from "./BalanceInstrument";
+import { BalanceInstrument, balanceInstrumentTilt } from "./BalanceInstrument";
 
 function summaryFixture(): MonthSummary {
   const data = emptyData();
@@ -69,69 +63,47 @@ describe("BalanceInstrument", () => {
     expect(balanceInstrumentTilt(50_000, 0)).toBe(0);
   });
 
-  it("keeps the pans within the desktop and mobile card insets", () => {
-    expect(BALANCE_INSTRUMENT_GEOMETRY.desktop).toEqual({
-      beamWidth: 250,
-      panWidth: 120,
-      containerHeight: 206,
-      cardInset: 26,
-    });
-    expect(BALANCE_INSTRUMENT_GEOMETRY.mobile).toEqual({
-      beamWidth: 190,
-      panWidth: 104,
-      containerHeight: 168,
-      cardInset: 26,
-    });
-
-    expect(minimumBalanceInstrumentWidth(BALANCE_INSTRUMENT_GEOMETRY.desktop)).toBe(422);
-    expect(minimumBalanceInstrumentWidth(BALANCE_INSTRUMENT_GEOMETRY.mobile)).toBe(346);
-    expect(balanceInstrumentFits(566, BALANCE_INSTRUMENT_GEOMETRY.desktop)).toBe(true);
-    expect(balanceInstrumentFits(688, BALANCE_INSTRUMENT_GEOMETRY.mobile)).toBe(true);
-    expect(balanceInstrumentFits(358, BALANCE_INSTRUMENT_GEOMETRY.mobile)).toBe(true);
-    expect(balanceInstrumentFits(345, BALANCE_INSTRUMENT_GEOMETRY.mobile)).toBe(false);
-  });
-
-  it("renders saved against promised, settles the beam, and derives the history clause and bars", async () => {
-    const base = summaryFixture();
-    const summary = {
-      ...base,
-      projectedSaved: 120_000,
-      projectedSaveRate: 20,
-      targetSaveRate: 25,
-    };
-    const history = [
-      { ...base, month: "2026-04", saveRate: 30 },
-      { ...base, month: "2026-05", saveRate: 25 },
-      { ...base, month: "2026-06", saveRate: 22 },
-    ];
+  async function render(overrides: Partial<MonthSummary>, props: { hasActivity?: boolean; hidden?: boolean } = {}) {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-
     await act(async () => root?.render(
       <BalanceInstrument
-        summary={summary}
-        history={history}
+        summary={{ ...summaryFixture(), targetSaveRate: 25, ...overrides }}
+        hasActivity={props.hasActivity ?? true}
         money={(value) => `LKR ${value.toLocaleString("en")}`}
-        percent={(value) => `${value.toFixed(0)}%`}
-        financialValuesHidden={false}
+        financialValuesHidden={props.hidden ?? false}
       />,
     ));
+    return container;
+  }
+  const words = (node: Element | null | undefined) => node?.textContent?.replace(/\s+/g, " ");
 
-    expect(container.textContent).toContain("Actually savedLKR 120,000");
-    expect(container.textContent).toContain("You promisedLKR 150,000");
-    expect(container.textContent).toContain("The beam is off by LKR 30,000 — a fifth of the way tipped.");
-    expect(container.textContent).toContain("It sat level in April and May.");
-    expect(container.querySelector<HTMLElement>(".balance-instrument-beam")?.style.getPropertyValue("--balance-tilt")).toBe("4deg");
-    expect(container.querySelector<HTMLElement>(".balance-instrument-beam")?.style.getPropertyValue("--balance-counter-tilt")).toBe("-4deg");
-    expect([...container.querySelectorAll(".balance-instrument-month")].map((item) => item.textContent)).toEqual([
-      "Apr",
-      "May",
-      "Jun",
-      "Jul",
-    ]);
-    expect(container.querySelectorAll('.balance-instrument-month[data-status="met"]')).toHaveLength(2);
-    expect(container.querySelectorAll('.balance-instrument-month[data-status="near"]')).toHaveLength(1);
-    expect(container.querySelectorAll('.balance-instrument-month[data-status="below"]')).toHaveLength(1);
+  it("weighs what is saved against what was promised and says how far apart they are", async () => {
+    const view = await render({ projectedSaved: 120_000 });
+    expect(words(view.querySelector("h1"))).toBe("LKR 30,000 short of your promise");
+    expect(words(view.querySelector(".saved"))).toBe("On pace to saveLKR 120,000");
+    expect(words(view.querySelector(".promised"))).toBe("You promisedLKR 150,000");
+    const beam = view.querySelector<HTMLElement>(".balance-instrument-beam");
+    expect(beam?.style.getPropertyValue("--balance-tilt")).toBe("4deg");
+    expect(beam?.style.getPropertyValue("--balance-counter-tilt")).toBe("-4deg");
+  });
+
+  it("only calls a finished month saved", async () => {
+    const view = await render({ projectedSaved: 180_000, isCurrentMonth: false });
+    expect(words(view.querySelector("h1"))).toBe("LKR 30,000 ahead of your promise");
+    expect(words(view.querySelector(".saved"))).toBe("SavedLKR 180,000");
+    expect(view.textContent).not.toContain("so far");
+  });
+
+  it("does not weigh a month with nothing in it", async () => {
+    const view = await render({ projectedSaved: 0 }, { hasActivity: false });
+    expect(words(view.querySelector("h1"))).toBe("July 2026 hasn't been measured yet.");
+    expect(view.querySelector(".balance-instrument-beam")).toBeNull();
+  });
+
+  it("hides every amount in privacy mode", async () => {
+    const view = await render({ projectedSaved: 120_000 }, { hidden: true });
+    expect(view.textContent).not.toMatch(/\d{2}/);
   });
 });

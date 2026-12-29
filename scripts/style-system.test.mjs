@@ -11,9 +11,9 @@ const dynamicClassTokens = new Set([
   "button-default", "button-compact",
   "button-primary", "button-secondary", "button-ghost", "button-danger",
   "success", "info", "up", "down",
-  "mz-display-xl", "mz-display-l", "mz-display-m", "mz-display-s", "mz-figure",
+  "mz-display-l", "mz-display-m", "mz-display-s",
   "mz-body-l", "mz-body", "mz-body-s", "mz-caption", "mz-eyebrow",
-  "full", "partial", "empty", "spent", "left-in-plan", "saved",
+  "full", "spent", "to-come", "saved", "long",
 ]);
 
 function sourceFiles(directory) {
@@ -173,6 +173,20 @@ describe("Quiet Ledger style-system ownership", () => {
     const emittedClasses = staticClassTokens();
     const unused = [...cssClasses].filter((token) => !emittedClasses.has(token)).sort();
     expect(unused).toEqual([]);
+  });
+
+  // Android enlarges text but not lengths in em, so a height sized to the text cuts it in half there.
+  it("never sizes a height to the text", () => {
+    const heights = styleFiles.flatMap((file) => {
+      const found = [];
+      postcss.parse(fs.readFileSync(path.join(styleDirectory, file), "utf8")).walkDecls(/height$/, (declaration) => {
+        if (declaration.prop !== "line-height" && /\d(em|rem|ch|lh)\b/.test(declaration.value)) {
+          found.push(`${file}:${declaration.source.start.line} ${declaration.prop}: ${declaration.value}`);
+        }
+      });
+      return found;
+    });
+    expect(heights).toEqual([]);
   });
 
   it("keeps every unmeasured Balance segment hollow", () => {

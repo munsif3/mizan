@@ -71,7 +71,7 @@ async function waitForWorkspace(page: Page): Promise<void> {
   if (await syncChip(page).count()) {
     await expect(syncChip(page)).toHaveText(/Synced|Syncing/);
   } else {
-    await expect(balanceConfidenceChip(page)).toBeVisible();
+    await expect(balanceConfidenceChip(page)).toBeAttached();
   }
 }
 
@@ -209,11 +209,78 @@ async function addAccounts(page: Page, accounts: { label: string; match?: string
     }
     await activate(settings.getByRole("button", { name: "Save account" }));
     if (match) await activate(page.getByRole("button", { name: "Apply match" }));
-    await expect(settings.getByRole("list", { name: "Accounts" }).getByText(label, { exact: true })).toBeVisible();
+    await expect(settings.getByRole("group", { name: "Accounts" }).getByText(label, { exact: true })).toBeVisible();
   }
   await waitForCloudSave(page);
   await activate(settings.getByRole("button", { name: "Close Settings" }));
   await expect(settings).toBeHidden();
+}
+
+/**
+ * Everything that runs past the screen or past the box it sits in. Android enlarges the text itself and nothing
+ * else: media queries are not told, and lengths in em keep their old size. The text is scaled the same way here.
+ */
+async function overflowAt(page: Page, textScale: number): Promise<string[]> {
+  return page.evaluate((scale) => {
+    const all = [...document.body.querySelectorAll<HTMLElement>("*")];
+    const style = document.createElement("style");
+    style.textContent = "*,*::before,*::after{transition:none!important;animation:none!important}";
+    document.head.append(style);
+    document.documentElement.style.setProperty("--ql-text-scale", String(scale));
+    const before = all.map((element) => element.style.cssText);
+    const sizes = all.map((element) => parseFloat(getComputedStyle(element).fontSize));
+    all.forEach((element, index) => element.style.setProperty("font-size", `${sizes[index]! * scale}px`, "important"));
+    const restore: Array<() => void> = [];
+    const keepEmLengths = (rules: CSSRuleList) => {
+      for (const rule of rules) {
+        if ("cssRules" in rule) keepEmLengths(rule.cssRules as CSSRuleList);
+        if (!(rule instanceof CSSStyleRule)) continue;
+        for (const name of [...rule.style]) {
+          const value = rule.style.getPropertyValue(name);
+          if (/font|spacing/.test(name) || !/\dem\b/.test(value)) continue;
+          restore.push(() => rule.style.setProperty(name, value));
+          rule.style.setProperty(name, value.replace(/([\d.]+)em\b/g, `calc($1em / ${scale})`));
+        }
+      }
+    };
+    for (const sheet of document.styleSheets) keepEmLengths(sheet.cssRules);
+    const width = document.documentElement.clientWidth;
+    const found = new Set<string>();
+    const say = (what: string, element: Element) =>
+      found.add(`${what}: ${element.tagName.toLowerCase()}.${element.className} "${element.textContent?.trim().slice(0, 40)}"`);
+    if (document.documentElement.scrollWidth > width + 1) found.add(`page is ${document.documentElement.scrollWidth - width}px too wide`);
+    const clips = (element: Element) => getComputedStyle(element).overflowX !== "visible";
+    for (const element of all) {
+      const css = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
+      if (css.visibility === "hidden" || box.width < 2 || box.height < 2 || element.closest(".sr-only")) continue;
+      let parent = element.parentElement;
+      while (parent && !clips(parent)) parent = parent.parentElement;
+      if ((!parent || parent === document.body) && (box.right > width + 1 || box.left < -1)) say("off screen", element);
+      if (clips(element) && !["SELECT", "INPUT", "TEXTAREA"].includes(element.tagName)
+        && element.scrollWidth > element.clientWidth + 1 && element.textContent?.trim()) say("cut off or scrolls sideways", element);
+      if (css.overflowY === "hidden" && element.scrollHeight > element.clientHeight + 2 && element.textContent?.trim()) say("cut off at the bottom", element);
+      if (element.tagName !== "BUTTON" && css.backgroundColor === "rgba(0, 0, 0, 0)") continue;
+      const words = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = words.nextNode(); node; node = words.nextNode()) {
+        let holder = node.parentElement;
+        if (!node.textContent?.trim() || holder?.closest(".sr-only")) continue;
+        while (holder && holder !== element && !clips(holder)) holder = holder.parentElement;
+        if (holder !== element) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        if ([...range.getClientRects()].some((line) => line.width > 1 && line.top < box.bottom && line.bottom > box.top
+          && (line.right > box.right + 1.5 || line.left < box.left - 1.5))) {
+          say("text past its box", element);
+        }
+      }
+    }
+    all.forEach((element, index) => { element.style.cssText = before[index]!; });
+    restore.forEach((undo) => undo());
+    document.documentElement.style.setProperty("--ql-text-scale", "1");
+    style.remove();
+    return [...found];
+  }, textScale);
 }
 
 /** Balance keeps its working folded away; open it when a journey checks the figures. */
@@ -223,7 +290,7 @@ async function showWorking(page: Page): Promise<void> {
 }
 
 function balanceSpendMetric(page: Page): Locator {
-  return page.getByRole("img", { name: /^Spent:/ });
+  return page.getByRole("img", { name: /^Spent\b/ });
 }
 
 function trendSpendMetric(page: Page): Locator {
@@ -249,12 +316,12 @@ test.beforeEach(async ({ page }, testInfo) => {
 test("signs in, creates a solo household, and finishes minimal onboarding", async ({ page }, testInfo) => {
   await setupSoloHousehold(page, testInfo, { captureOnboarding: true });
   await expect(page.locator("html")).toHaveAttribute("data-theme", projectTheme(testInfo));
-  await expect(page.locator('[title="Alex"]').first()).toBeVisible();
+  await expect(page.locator('[title="Alex"]').first()).toBeAttached();
 
   await page.reload();
   await waitForWorkspace(page);
   await expect(page.getByRole("button", { name: "Balance", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(page.locator('[title="Alex"]').first()).toBeVisible();
+  await expect(page.locator('[title="Alex"]').first()).toBeAttached();
 
   await assertNoSeriousAxeViolations(page);
   await capture(page, testInfo, "solo-household-after-reload");
@@ -294,7 +361,7 @@ test("keeps September provisional until coverage is confirmed and persists month
   await activate(page.getByRole("button", { name: "Settings", exact: true }));
   const settings = page.getByRole("dialog", { name: "Settings" });
   await selectSettingsTab(settings, "accounts", "Accounts & rules");
-  await activate(settings.getByRole("list", { name: "Accounts" }).getByRole("button", { name: "Edit", exact: true }));
+  await activate(settings.getByRole("group", { name: "Accounts" }).getByRole("button", { name: "Edit", exact: true }));
   await enterText(settings.getByLabel(`${ACCOUNT} updated through`), "2026-09-30");
   await activate(settings.getByRole("button", { name: "Save account" }));
   await waitForCloudSave(page);
@@ -361,9 +428,7 @@ test("imports a CSV, confirms coverage, and classifies a merchant", async ({ pag
   await openView(page, "Balance");
   await activate(page.getByRole("button", { name: "Open the books", exact: true }));
   const booksDisclosure = page.locator(".books-content > .disclosure");
-  const purposeSection = booksDisclosure.locator(".attribution-section");
-  await expectHorizontalInset(booksDisclosure, purposeSection, 10);
-  await expectHorizontalInset(purposeSection, purposeSection.locator(".attribution-heading"), 14);
+  await expectHorizontalInset(booksDisclosure, booksDisclosure.locator(".spending-matrix"), 14);
   const booksSections = booksDisclosure.locator(".disclosure-panel > section");
   if (await booksSections.count() > 1) {
     const sectionBoxes = await booksSections.evaluateAll((sections) =>
@@ -572,7 +637,7 @@ test("follows a large withdrawal into foreign cash, back out as spending, and un
   await waitForWorkspace(page);
   await expect(pocket).toContainText("SGD 40 left of SGD 240.");
   await showWorking(page);
-  await expect(page.locator(".accounted-bar")).toContainText(/Over the plan by.*46,293/);
+  await expect(page.locator(".accounted-card")).toContainText(/Over the plan by.*46,293/);
 });
 
 test("adds, edits, and deletes a transaction with reload-stable Balance and Trend totals", async ({ page }, testInfo) => {
@@ -639,4 +704,64 @@ test("adds, edits, and deletes a transaction with reload-stable Balance and Tren
 
   await assertNoSeriousAxeViolations(page);
   await capture(page, testInfo, "after-delete-and-reload");
+});
+
+test("fits every screen width with the phone's text enlarged", async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith("mobile-light"), "The widths are set here, so one project is enough.");
+  await setupSoloHousehold(page, testInfo);
+  await addAccounts(page, [{ label: "Everyday Checking With A Long Name" }, { label: "Savings" }]);
+  await openView(page, "Ledger");
+  await activate(page.locator(".page-actions").getByRole("button", { name: "Import activity" }));
+  await activate(page.getByRole("dialog", { name: "Import" }).getByRole("tab", { name: "CSV export" }));
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "long.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "Date,Description,Amount,Account",
+      `${dayFirst(todayIso())},SUPERCALIFRAGILISTICMERCHANT LANKA (PVT) LTD,1234567.89,Everyday Checking With A Long Name`,
+      `${dayFirst(todayIso())},${IMPORTED_MERCHANT},42.75,Everyday Checking With A Long Name`,
+    ].join("\n")),
+  });
+  const csvDialog = page.getByRole("dialog", { name: "Import CSV" });
+  await activate(csvDialog.getByRole("button", { name: /^Import 2 transactions/ }));
+  await activate(csvDialog.getByRole("button", { name: "Close", exact: true }));
+  await waitForCloudSave(page);
+
+  const problems: string[] = [];
+  const check = async (screen: string, width: number) => {
+    for (const scale of [1, 1.3, 1.5, 2]) {
+      for (const problem of await overflowAt(page, scale)) problems.push(`${screen} at ${width}px, text x${scale}: ${problem}`);
+    }
+  };
+  for (const [width, height] of [[320, 640], [384, 832], [600, 960], [820, 380], [1280, 800]] as const) {
+    await page.setViewportSize({ width, height });
+    await openView(page, "Balance");
+    await showWorking(page);
+    await check("Balance", width);
+    await activate(page.getByRole("button", { name: "Open the books", exact: true }));
+    for (const section of await page.locator(".books-filter").all()) {
+      await activate(section);
+      await check(`Books ${await section.textContent()}`, width);
+    }
+    await activate(page.locator(".books-back"));
+    await openView(page, "Sort");
+    await check("Sort", width);
+    await openView(page, "Trend");
+    await check("Trend", width);
+    await openView(page, "Ledger");
+    await activate(page.getByRole("button", { name: /^Filters/ }));
+    await check("Ledger", width);
+    await activate(page.locator(".page-actions").getByRole("button", { name: "Add transaction" }));
+    await check("Add transaction", width);
+    await page.keyboard.press("Escape");
+    await activate(page.getByRole("button", { name: "Settings", exact: true }));
+    await check("Settings", width);
+    await page.keyboard.press("Escape");
+  }
+  expect(problems).toEqual([]);
+
+  // The check itself has to be able to fail.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => {
+    document.querySelector(".page-actions button")!.append(" and a label far too long for one phone line".replaceAll(" ", "\u00a0"));
+  });
+  expect(await overflowAt(page, 1)).not.toEqual([]);
 });

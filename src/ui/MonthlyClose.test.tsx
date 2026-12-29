@@ -82,16 +82,19 @@ describe("the next step on Balance", () => {
     return container.querySelector<HTMLElement>("[data-close-stage]")!;
   }
 
-  it("puts exactly one step first and keeps the working closed", async () => {
+  it("puts the answer first, then exactly one step, and keeps the working closed", async () => {
     const data = household(false);
     const onOpenImport = vi.fn();
     const card = await show(stateOf(data), data, { onOpenImport });
-    expect(container.querySelector(".balance-view")?.firstElementChild).toBe(card);
+    const [answer, step] = container.querySelector(".balance-view")!.children;
+    expect(answer!.className).toBe("balance-instrument");
+    expect(step).toBe(card);
+    expect(container.querySelectorAll("[data-close-stage]")).toHaveLength(1);
     expect(card.dataset.closeStage).toBe("upload");
     expect(card.textContent).toContain("Upload March's statement");
     expect(card.textContent).toContain("Cardafter 28 February");
     expect(card.textContent).not.toContain("Bank");
-    expect(container.querySelector(".balance-instrument")).toBeNull();
+    expect(container.querySelector(".accounted-bar")).toBeNull();
     await click("Upload statements");
     expect(onOpenImport).toHaveBeenCalledTimes(1);
   });
@@ -158,7 +161,7 @@ describe("closing a month", () => {
     const data = household();
     await open(data);
     expect(container.textContent).toContain("MYSTERY");
-    expect(container.textContent).toContain("1 merchant left to teach.");
+    expect(container.textContent).toContain("1 left to sort");
     // Answering it finishes the questions; the immaterial tail is never promoted.
     data.transactions = data.transactions.map((txn) => txn.id === "mystery"
       ? { ...txn, category: "food", beneficiary: { type: "household" } } : txn);

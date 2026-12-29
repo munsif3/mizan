@@ -82,7 +82,7 @@ function EfficiencySection({
   const [expanded, setExpanded] = useState(false);
   const visible = expanded ? snapshot.opportunities : snapshot.topOpportunities;
   return (
-    <section className="friendly-section efficiency-section">
+    <section className="friendly-section">
       <div className="friendly-heading efficiency-heading">
         <div>
           <span className="soft-label">Efficiency opportunities</span>
@@ -102,7 +102,7 @@ function EfficiencySection({
             const ending = opportunity.kind === "commitment_ending";
             const valueCheck = opportunity.kind === "recurring_value_check";
             return (
-              <article className={`efficiency-card ${verification ? "verification" : ""}`} key={opportunity.fingerprint}>
+              <article className="efficiency-card" key={opportunity.fingerprint}>
                 <div className="efficiency-card-heading">
                   <span className="soft-label">{efficiencyTitle(opportunity.kind)}</span>
                   <span className="efficiency-confidence">{opportunity.confidence} confidence</span>
@@ -396,7 +396,7 @@ function ResponsibilityCard({
           <dd>{money(row.personalFrontedForOthers)}</dd>
         </div>
       </dl>
-      <div className={`settlement-statement ${settled ? "settled" : row.settlementNet > 0 ? "credit" : "debit"}`}>
+      <div className="settlement-statement">
         <span>{settlementLabel}</span>
         <strong>{settled ? "—" : money(Math.abs(row.settlementNet))}</strong>
         <small>{settlementExplanation}</small>
@@ -509,16 +509,16 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
   }
 
   const title = section === "purpose"
-    ? "Purpose"
+    ? "Where the money went"
     : section === "settlement"
-      ? "Settle-up"
+      ? "Who benefited, and who actually paid"
       : section === "coverage"
         ? "Coverage"
         : "Fixed commitments";
   const summary = section === "purpose"
-    ? `${money(s.attribution.recordedSpend)} recorded by purpose`
+    ? `${money(s.attribution.recordedSpend)} recorded, by purpose`
     : section === "settlement"
-      ? `${money(s.attribution.recordedSpend)} reconciled by who benefited and who paid`
+      ? `${money(s.attribution.recordedSpend)} recorded`
       : section === "coverage"
         ? freshnessLabel
         : `${s.monthFixed.length} monthly commitment${s.monthFixed.length === 1 ? "" : "s"}`;
@@ -526,15 +526,7 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
   return (
     <Disclosure title={title} summary={summary} defaultOpen>
       {(section === "purpose" || section === "settlement") && (
-      <section className="friendly-section attribution-section">
-        <div className="friendly-heading attribution-heading">
-          <div>
-            <span className="soft-label">{section === "purpose" ? "Where the money went" : "Settle-up"}</span>
-            <h3>{section === "purpose" ? "By purpose" : "Who benefited, and who actually paid"}</h3>
-          </div>
-          <p>Recorded activity: {money(s.attribution.recordedSpend)}</p>
-        </div>
-
+      <section className="friendly-section">
         {section === "purpose" && (
         <>
           <PurposeMatrix
@@ -556,7 +548,7 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
                 onClick={openTarget(onOpenTransactions, { beneficiary: "unassigned" })}
               />
             </div>
-            <div className={`planning-only ${fixedCommitmentsNeedReview ? "needs-review" : ""}`}>
+            <div className={fixedCommitmentsNeedReview ? "needs-review" : ""}>
               <span>
                 <strong>Planned, not yet seen in a statement</strong>
                 <small>Forecast commitments stay outside recorded activity until payment evidence arrives.</small>
@@ -619,7 +611,7 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
               onClick={openTarget(onOpenTransactions, { beneficiary: "unassigned" })}
             />
           </div>
-          <div className={`planning-only ${fixedCommitmentsNeedReview ? "needs-review" : ""}`}>
+          <div className={fixedCommitmentsNeedReview ? "needs-review" : ""}>
             <span>
               <strong>Planning-only fixed commitments</strong>
               <small>
@@ -658,9 +650,9 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
       )}
 
       {(section === "fixed" || section === "coverage") && (
-      <section className="home-grid plan-grid overview-grid">
+      <section className="home-grid">
         {section === "fixed" && (
-        <div className="home-panel spend-plan">
+        <div className="home-panel">
           <span className="soft-label">Spend plan</span>
           <h3>{money(Math.max(0, s.targetSpend - s.totalSpend))}</h3>
           <p>left for the month before dipping below the savings target.</p>
@@ -1094,7 +1086,7 @@ function HomeAttentionSection({ model }: { model: HomeViewModel }) {
   } = model;
   return (
     <>
-      {(hasActivity || attentionItems.length > 0) && <section className="friendly-section attention-section">
+      {(hasActivity || attentionItems.length > 0) && <section className="friendly-section">
         <div className="friendly-heading">
           <div>
             <span className="soft-label">Needs attention</span>

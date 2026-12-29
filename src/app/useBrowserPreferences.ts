@@ -26,6 +26,15 @@ function initialTheme(): ThemePreference {
     : "light";
 }
 
+/** How much the phone enlarges text (1 in ordinary browsers). CSS cannot see it, and Android changes only the text. */
+function phoneTextScale(): number {
+  const probe = document.body.appendChild(document.createElement("span"));
+  probe.style.cssText = "position:absolute;font-size:100px";
+  const scale = parseFloat(getComputedStyle(probe).fontSize) / 100;
+  probe.remove();
+  return scale > 0 ? scale : 1;
+}
+
 /**
  * Device-local UI preferences: the privacy toggle, theme, and ledger filters.
  * Privacy and theme persist to localStorage (and theme drives the document
@@ -37,6 +46,10 @@ export function useBrowserPreferences(data: AppData, bootstrapPhase: BootstrapPh
   const [theme, setTheme] = useState<ThemePreference>(initialTheme);
   const [ledgerFilters, setLedgerFilters] = useState<LedgerFilters>(EMPTY_LEDGER_FILTERS);
 
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty("--ql-text-scale", String(phoneTextScale()));
+  }, []);
+
   useEffect(() => {
     writeLocalConvenience(PRIVACY_KEY, String(privacy));
   }, [privacy]);
@@ -45,10 +58,9 @@ export function useBrowserPreferences(data: AppData, bootstrapPhase: BootstrapPh
     writeLocalConvenience(THEME_KEY, theme);
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
-    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute(
-      "content",
-      theme === "dark" ? "#0d1713" : "#f4efe6",
-    );
+    for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+      meta.setAttribute("content", theme === "dark" ? "#10131b" : "#e8ecf1");
+    }
     tellPhone("theme", { dark: theme === "dark" });
   }, [theme]);
 

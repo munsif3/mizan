@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, Check, Repeat2 } from "lucide-react";
+import { ArrowDown } from "lucide-react";
 import { categoryInfo } from "../domain/categories";
 import { monthLabel, monthOf } from "../domain/dates";
 import { matchingKey } from "../domain/rules";
@@ -14,8 +14,10 @@ interface CategoryChoice {
   key: CategoryKey;
   label: string;
   color: string;
-  dashed?: boolean;
 }
+
+/** The most recent charges shown before the rest are asked for. */
+const SHOWN_CHARGES = 3;
 
 const CATEGORY_CHOICES: CategoryChoice[] = [
   { key: "food", label: "Groceries", color: categoryInfo("food").color },
@@ -23,7 +25,7 @@ const CATEGORY_CHOICES: CategoryChoice[] = [
   { key: "dining", label: "Dining out", color: categoryInfo("dining").color },
   { key: "health", label: "Health", color: categoryInfo("health").color },
   { key: "transport", label: "Transport", color: categoryInfo("transport").color },
-  { key: "lifestyle", label: "Something else", color: categoryInfo("lifestyle").color, dashed: true },
+  { key: "lifestyle", label: "Something else", color: categoryInfo("lifestyle").color },
 ];
 
 export interface SortViewProps {
@@ -120,7 +122,7 @@ function TransferReview({
   const distance = pair.daysApart === 0 ? "same day" : `${pair.daysApart} day${pair.daysApart === 1 ? "" : "s"} apart`;
   return (
     <article className="sort-card sort-transfer-card">
-      <span className="sort-info-pill"><Repeat2 size={15} aria-hidden="true" />Looks like your own money moving</span>
+      <h2>Looks like your own money moving</h2>
       <div className="sort-transfer-legs">
         <div className="sort-transfer-leg">
           <span><strong>{pair.debit.account}</strong><small>{dateLabel(pair.debit.date)} {"\u00B7"} {"\u201C"}{pair.debit.description}{"\u201D"}</small></span>
@@ -133,13 +135,13 @@ function TransferReview({
         </div>
       </div>
       <p className="sort-transfer-stake">
-        Same amount, {distance}, both your accounts. If this is a card payment it is <strong>not spending</strong> {"\u2014"} counting it would inflate {month} by <MoneyValue formatted={money(netAmount(pair.debit))} hidden={financialValuesHidden} />.
+        Same amount, {distance}, both your accounts. If you moved it yourself it is <strong>not spending</strong>, and counting it would add <MoneyValue formatted={money(netAmount(pair.debit))} hidden={financialValuesHidden} /> to {month}.
       </p>
       <div className="sort-transfer-actions">
-        <Button variant="primary" onClick={onConfirm}>Yes {"\u2014"} one transfer</Button>
-        <Button variant="secondary" onClick={onReject}>No {"\u2014"} two separate things</Button>
+        <Button variant="primary" onClick={onConfirm}>Yes, one transfer</Button>
+        <Button variant="secondary" onClick={onReject}>No, two separate things</Button>
       </div>
-      <p className="sort-transfer-footnote">Mizan won't decide this for you. Your answer is remembered for this pair, and the same pair will never be asked about twice.</p>
+      <p className="sort-footnote">You are only asked once about this pair.</p>
     </article>
   );
 }
@@ -168,7 +170,7 @@ function SplitRatioPreview({
   const mineWidth = total > 0 ? (amounts.mine / total) * 100 : 0;
   return (
     <section className="sort-split-card" aria-label="Remembered split ratio">
-      <p className="sort-split-intro">Last time this merchant was split, you used a {ratio.mine}/{ratio.of} share. Want to use that ratio again?</p>
+      <p className="sort-split-intro">You split this shop {ratio.mine}/{ratio.of} before. Do that again?</p>
       <div className="sort-split-rows">
         <div className="sort-split-row">
           <div className="sort-split-row-label"><span className="sort-category-dot" style={{ background: choice.color }} />{choice.label}<strong><MoneyValue formatted={money(amounts.mine)} hidden={financialValuesHidden} /></strong></div>
@@ -187,7 +189,7 @@ function SplitRatioPreview({
           <Button variant="secondary" onClick={onAllGroceries}>All groceries</Button>
         </div>
       </div>
-      <p className="sort-split-footnote">A remembered <strong>ratio</strong>, never a remembered amount {"\u2014"} the split always totals the real charge to the cent.</p>
+      <p className="sort-footnote">Only the ratio is remembered. The two shares always add up to the real charge.</p>
     </section>
   );
 }
@@ -211,7 +213,8 @@ export function SortView({
   const solo = members.length === 1;
   const [skipped, setSkipped] = useState<Set<string>>(() => new Set());
   const [sorted, setSorted] = useState<string[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<CategoryKey>("food");
+  const [selectedCategory, setSelectedCategory] = useState<CategoryKey | null>(null);
+  const [allCharges, setAllCharges] = useState(false);
   const [selectedBeneficiary, setSelectedBeneficiary] = useState<SortBeneficiary>("household");
   const [initialQueueCount, setInitialQueueCount] = useState(queue.length);
   const memberKeys = useMemo(() => memberKeyLabels(members), [members]);
@@ -248,22 +251,21 @@ export function SortView({
       .sort((a, b) => b.count - a.count || a.split.of - b.split.of || a.split.mine - b.split.mine)[0];
     return winner?.split ?? null;
   }, [current, currentCharges.length, matchingCharges]);
-  const currentChoice = categoryChoiceFor(selectedCategory) ?? CATEGORY_CHOICES[0]!;
+  // Nothing is chosen for you unless this merchant or one like it has been sorted before.
+  const currentChoice = selectedCategory ? categoryChoiceFor(selectedCategory) : undefined;
   const currentCharge = currentCharges[0];
-  const sortedSet = useMemo(() => new Set(sorted), [sorted]);
   const completedCount = sorted.length + skipped.size;
   const progressTotal = Math.max(1, initialQueueCount, completedCount);
   const progressPercent = Math.min(100, (completedCount / progressTotal) * 100);
   const remainingCount = pendingMerchants.length;
   const backfillCount = matchingCharges.length || current?.count || 0;
-  const accountContext = [...new Set(currentCharges.map((transaction) => transaction.account).filter(Boolean))];
-  const biggestCharge = currentCharges.reduce((largest, transaction) => Math.max(largest, netAmount(transaction)), 0);
 
   const resetSelectionFor = (item: ReviewItem | undefined) => {
     const suggested = item?.suggestedCategory && categoryChoiceFor(item.suggestedCategory)
       ? item.suggestedCategory
-      : "food";
+      : rememberedSplit ? "food" : null;
     setSelectedCategory(suggested);
+    setAllCharges(false);
     const suggestedBeneficiary = item?.suggestedBeneficiary;
     if (solo) setSelectedBeneficiary("household");
     else if (suggestedBeneficiary?.type === "member") setSelectedBeneficiary(`member:${suggestedBeneficiary.memberId}`);
@@ -302,6 +304,7 @@ export function SortView({
       }
       if (event.key === "Enter") {
         event.preventDefault();
+        if (!selectedCategory) return;
         if (rememberedSplit && currentCharge) {
           onSaveSplit(currentCharge.id, rememberedSplit);
           onCategorizeMerchants([{ merchant: current.merchant, rule: ruleFor(selectedCategory, selectedBeneficiary, solo) }]);
@@ -328,8 +331,8 @@ export function SortView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [current, currentCharge, memberKeys, members, onCategorizeMerchant, onCategorizeMerchants, onSaveSplit, onUndo, rememberedSplit, selectedBeneficiary, selectedCategory, solo, transferCandidates.length]);
 
-  const commit = (category: CategoryKey = selectedCategory, useBatch = false) => {
-    if (!current) return;
+  const commit = (category: CategoryKey | null = selectedCategory, useBatch = false) => {
+    if (!current || !category) return;
     const rule = ruleFor(category, selectedBeneficiary, solo);
     if (useBatch) onCategorizeMerchants([{ merchant: current.merchant, rule }]);
     else onCategorizeMerchant(current.merchant, rule);
@@ -341,133 +344,117 @@ export function SortView({
     setSkipped((items) => new Set(items).add(current.merchant));
   };
 
-  const headerTitle = remainingCount
-    ? `${remainingCount} merchant${remainingCount === 1 ? "" : "s"} left to teach.`
-    : "Nothing is waiting to be sorted.";
-  const estimateSeconds = Math.max(0, remainingCount * 4);
+  const charges = currentCharges.length || current?.count || 0;
+  const shownCharges = allCharges ? currentCharges : currentCharges.slice(-SHOWN_CHARGES);
+  const whoFor = solo
+    ? members[0]?.name ?? "you"
+    : selectedBeneficiary === "household" ? "Both" : members.find((member) => `member:${member.id}` === selectedBeneficiary)?.name ?? "Both";
 
   return (
     <div className="sort-view">
-      <header className="sort-view-header sort-view-header-wide">
-        <div>
-          <span className="mz-eyebrow">Sort</span>
-          <h1 className="mz-display-l">{headerTitle}</h1>
-          <p className="mz-body">Each one you name now is named forever {"\u2014"} and backfills your history.</p>
-        </div>
-        <div className="sort-progress" aria-label={`${completedCount} of ${progressTotal} merchants sorted`}>
-          <strong className="mz-display-l">{completedCount}<span> / {progressTotal}</span></strong>
-          <div className="sort-progress-track"><span style={{ width: `${progressPercent}%` }} /></div>
-          <small>about {estimateSeconds} seconds left</small>
-        </div>
+      <header className="page-header">
+        <h1>{transferCandidates.length ? "One thing to check" : remainingCount ? `${remainingCount} left to sort` : "All sorted"}</h1>
+        {completedCount > 0 && remainingCount > 0 && (
+          <div className="sort-progress" role="img" aria-label={`${completedCount} of ${progressTotal} merchants sorted`}>
+            <span style={{ width: `${progressPercent}%` }} />
+          </div>
+        )}
       </header>
 
       {transferCandidates[0] ? (
-        <div className="sort-layout sort-layout-transfer">
-          <div>
-            <TransferReview
-              pair={transferCandidates[0]}
+        <TransferReview
+          pair={transferCandidates[0]}
+          money={money}
+          financialValuesHidden={financialValuesHidden}
+          onConfirm={() => onConfirmTransfer(transferCandidates[0]!.debit.id, transferCandidates[0]!.credit.id)}
+          onReject={() => onRejectTransfer(transferCandidates[0]!.debit.id, transferCandidates[0]!.credit.id)}
+        />
+      ) : current ? (
+        <article className="sort-card">
+          <div className="sort-card-heading">
+            <h2>{current.merchant}</h2>
+            <strong className="sort-card-total"><MoneyValue formatted={money(current.total)} hidden={financialValuesHidden} currency="small" /></strong>
+          </div>
+          <div className="sort-charge-list">
+            {shownCharges.map((transaction) => (
+              <div className="sort-charge-row" key={transaction.id}>
+                <span>{dateLabel(transaction.date)} {"\u00B7"} {transaction.account}</span>
+                <MoneyValue formatted={money(netAmount(transaction))} hidden={financialValuesHidden} currency="quiet" />
+              </div>
+            ))}
+            {charges > shownCharges.length && (
+              <button type="button" className="link-button" onClick={() => setAllCharges(true)}>Show all {charges} charges</button>
+            )}
+          </div>
+
+          <section className="sort-choice-group">
+            <h3>What was it?</h3>
+            <div className="sort-choice-list" role="group" aria-label={`Category for ${current.merchant}`}>
+              {CATEGORY_CHOICES.map((choice, index) => (
+                <button
+                  key={choice.key}
+                  type="button"
+                  className={`sort-choice ${selectedCategory === choice.key ? "selected" : ""}`.trim()}
+                  aria-pressed={selectedCategory === choice.key}
+                  onClick={() => setSelectedCategory(choice.key)}
+                >
+                  <span className="sort-category-dot" style={{ background: choice.color }} aria-hidden="true" />{choice.label}
+                  <kbd aria-hidden="true">{index + 1}</kbd>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {!solo && (
+            <section className="sort-choice-group">
+              <h3>Who was it for?</h3>
+              <div className="sort-choice-list sort-beneficiary-list" role="group" aria-label={`Who was it for: ${current.merchant}`}>
+                <button type="button" className={`sort-choice ${selectedBeneficiary === "household" ? "selected" : ""}`.trim()} aria-pressed={selectedBeneficiary === "household"} onClick={() => setSelectedBeneficiary("household")}>
+                  Both of us
+                </button>
+                {members.map((member) => (
+                  <button key={member.id} type="button" className={`sort-choice ${selectedBeneficiary === `member:${member.id}` ? "selected" : ""}`.trim()} aria-pressed={selectedBeneficiary === `member:${member.id}`} onClick={() => setSelectedBeneficiary(`member:${member.id}`)}>
+                    {member.name}
+                    <kbd aria-hidden="true">{memberKeys.get(member.id) ?? member.name.charAt(0).toUpperCase()}</kbd>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {rememberedSplit && currentCharge && currentChoice && (
+            <SplitRatioPreview
+              transaction={currentCharge}
+              ratio={rememberedSplit}
+              choice={currentChoice}
               money={money}
               financialValuesHidden={financialValuesHidden}
-              onConfirm={() => onConfirmTransfer(transferCandidates[0]!.debit.id, transferCandidates[0]!.credit.id)}
-              onReject={() => onRejectTransfer(transferCandidates[0]!.debit.id, transferCandidates[0]!.credit.id)}
+              onApply={() => {
+                onSaveSplit(currentCharge.id, rememberedSplit);
+                commit(selectedCategory, true);
+              }}
+              onAdjust={() => onAdjustSplit(currentCharge)}
+              onAllGroceries={() => commit("food")}
             />
+          )}
+
+          <p className="sort-rule">
+            {currentChoice ? (
+              <>
+                {current.merchant} will always go to <strong>{currentChoice.label}, {whoFor}</strong>.
+                {backfillCount > 1 && ` The ${backfillCount} older ones in your history get corrected too.`}
+              </>
+            ) : "Mizan remembers your answer, so you are only asked once."}
+          </p>
+
+          <div className="sort-card-actions">
+            <Button variant="primary" disabled={!selectedCategory} onClick={() => commit()}>Sort it</Button>
+            <Button variant="secondary" onClick={skip}>Skip</Button>
+            {undoLabel && <Button variant="ghost" onClick={onUndo}>Undo last</Button>}
           </div>
-          <aside className="sort-side-column">
-            <section className="sort-subtle-card"><span className="sort-side-label">First, check the movement</span><p>Transfers are not spending. Confirming this pair keeps the month from counting the same money twice.</p></section>
-          </aside>
-        </div>
-      ) : current ? (
-        <div className="sort-layout">
-          <article className="sort-card">
-            <div className="sort-card-heading">
-              <div>
-              <span className="sort-card-eyebrow">New merchant {"\u00B7"} {completedCount + 1} of {progressTotal}</span>
-                <h2>{current.merchant}</h2>
-              <p>{currentCharges.length || current.count} charge{(currentCharges.length || current.count) === 1 ? "" : "s"} since {currentCharges[0] ? dateLabel(currentCharges[0].date) : "the last statement"} {"\u00B7"} {accountContext[0] ?? "your account"} {"\u00B7"} biggest <MoneyValue formatted={money(biggestCharge || current.total)} hidden={financialValuesHidden} /></p>
-              </div>
-              <strong className="sort-card-total"><MoneyValue formatted={money(current.total)} hidden={financialValuesHidden} /></strong>
-            </div>
-
-            <section className="sort-choice-group">
-              <div className="sort-choice-heading"><span>What for</span><small>press 1 {"\u2013"} 6</small></div>
-              <div className="sort-choice-list" role="group" aria-label={`Category for ${current.merchant}`}>
-                {CATEGORY_CHOICES.map((choice, index) => (
-                  <button
-                    key={choice.key}
-                    type="button"
-                    className={`sort-choice ${choice.dashed ? "dashed" : ""} ${selectedCategory === choice.key ? "selected" : ""}`.trim()}
-                    aria-pressed={selectedCategory === choice.key}
-                    onClick={() => setSelectedCategory(choice.key)}
-                  >
-                    <b className="sort-keycap">{index + 1}</b>{choice.label}
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            {!solo && (
-              <section className="sort-choice-group">
-                <div className="sort-choice-heading"><span>Who for</span><small>press {members.map((member) => memberKeys.get(member.id)).join(" / ")}</small></div>
-                <div className="sort-choice-list sort-beneficiary-list" role="group" aria-label={`Who was it for: ${current.merchant}`}>
-                  <button type="button" className={`sort-choice ${selectedBeneficiary === "household" ? "selected" : ""}`.trim()} aria-pressed={selectedBeneficiary === "household"} onClick={() => setSelectedBeneficiary("household")}>
-                    <b className="sort-keycap">B</b>Both of us
-                  </button>
-                  {members.map((member) => {
-                    const key = memberKeys.get(member.id) ?? member.name.charAt(0).toUpperCase();
-                    return (
-                      <button key={member.id} type="button" className={`sort-choice ${selectedBeneficiary === `member:${member.id}` ? "selected" : ""}`.trim()} aria-pressed={selectedBeneficiary === `member:${member.id}`} onClick={() => setSelectedBeneficiary(`member:${member.id}`)}>
-                        <b className="sort-keycap"><span className="sort-member-dot" style={{ background: member.color }} />{key}</b>{member.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {rememberedSplit && currentCharge && (
-              <SplitRatioPreview
-                transaction={currentCharge}
-                ratio={rememberedSplit}
-                choice={currentChoice}
-                money={money}
-                financialValuesHidden={financialValuesHidden}
-                onApply={() => {
-                  onSaveSplit(currentCharge.id, rememberedSplit);
-                  commit(selectedCategory, true);
-                }}
-                onAdjust={() => onAdjustSplit(currentCharge)}
-                onAllGroceries={() => commit("food")}
-              />
-            )}
-
-            <div className="sort-rule-confirmation">
-              <span className="sort-confirmation-icon"><Check size={14} aria-hidden="true" /></span>
-              <span><strong>Make it a rule.</strong> Future {current.merchant} charges land in {currentChoice.label} {"\u00B7"} {solo ? members[0]?.name ?? "you" : selectedBeneficiary === "household" ? "Both" : members.find((member) => `member:${member.id}` === selectedBeneficiary)?.name ?? "your chosen member"} {"\u2014"} and the <strong>{backfillCount} older {backfillCount === 1 ? "one" : "ones"}</strong> in your history get corrected too.</span>
-            </div>
-
-            <div className="sort-card-actions">
-              <Button variant="primary" onClick={() => commit()}>Sort it <b className="sort-action-keycap">{"\u21B5"}</b></Button>
-              <Button variant="secondary" onClick={skip}>Skip <b className="sort-action-keycap">{"\u2192"}</b></Button>
-              <Button variant="ghost" className="sort-undo-button" disabled={!undoLabel} onClick={onUndo}>Undo last {"\u00B7"} <b>{"\u2318"}Z</b></Button>
-            </div>
-          </article>
-
-          <aside className="sort-side-column">
-            <section className="sort-charges-card">
-              <span className="sort-side-label">The {currentCharges.length || current.count} charge{(currentCharges.length || current.count) === 1 ? "" : "s"}</span>
-              <div className="sort-charge-list">
-                {currentCharges.map((transaction) => (
-                  <div className="sort-charge-row" key={transaction.id}><span>{dateLabel(transaction.date)} {"\u00B7"} {transaction.account}</span><strong><MoneyValue formatted={money(netAmount(transaction))} hidden={financialValuesHidden} /></strong></div>
-                ))}
-              </div>
-            </section>
-            <section className="sort-subtle-card"><span className="sort-side-label">What this fixes</span><p>These are <strong>already in your spend total</strong>. Sorting moves them out of “unassigned” so the breakdown is honest.</p></section>
-            <section className="sort-session-card"><span className="sort-side-label">Sorted this session</span><div className="sort-session-pills">{sorted.map((merchant) => <span key={merchant}>{merchant} <b>✓</b></span>)}</div><p>{sortedSet.size} rule{sortedSet.size === 1 ? "" : "s"} taught. Next month these sort themselves and this list starts near empty.</p></section>
-          </aside>
-        </div>
+        </article>
       ) : (
-        <section className="ledger-empty-state sort-complete-state">
-          <span className="soft-label">Sort</span>
+        <section className="ledger-empty-state">
           <h3>{skipped.size ? "You can come back to these later" : "Everything has a default"}</h3>
           <p>{skipped.size ? `${skipped.size} merchant${skipped.size === 1 ? "" : "s"} skipped for now.` : "New merchants will appear here after the next statement import."}</p>
         </section>

@@ -357,7 +357,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val FROM_ALERT = "fromAlert"
-        private val LIGHT = 0xFFF4EFE6.toInt()
-        private val DARK = 0xFF0D1713.toInt()
+        private val LIGHT = 0xFFE8ECF1.toInt()
+        private val DARK = 0xFF10131B.toInt()
     }
 }

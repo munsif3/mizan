@@ -19,7 +19,7 @@ export function AppRail({
 }) {
   return (
     <aside className="app-rail">
-      <div className="app-rail-brand" aria-label="Mizan">M</div>
+      <img className="app-rail-brand" src="/icons/icon-192.png" alt="Mizan" />
       <nav className="app-rail-nav" aria-label="Primary">
         {ITEMS.map(({ id, label, icon: Icon }) => (
           <button

@@ -3,18 +3,23 @@ import type { HistoryRow } from "../domain/summary";
 import type { EfficiencyPlan } from "../domain/types";
 import { Button, Disclosure, EmptyState, MoneyValue } from "./bits";
 
+const percentOf = (value: number, digits = 1) => `${value.toFixed(digits)}%`;
+
 export function HistoryView({
   rows,
   currentMonth,
+  runningMonth,
   targetSaveRate,
   money,
-  percent = (value) => `${value.toFixed(1)}%`,
+  percent = percentOf,
   financialValuesHidden = false,
   efficiencyPlans,
   onSelectMonth,
 }: {
   rows: HistoryRow[];
   currentMonth: string;
+  /** The month that has not finished; its rate can still move. */
+  runningMonth?: string;
   targetSaveRate: number;
   money: (value: number) => string;
   percent?: (value: number, digits?: number) => string;
@@ -27,6 +32,8 @@ export function HistoryView({
   const best = [...rows].sort((a, b) => b.rate - a.rate || a.month.localeCompare(b.month))[0];
   const current = rows.find((row) => row.month === currentMonth);
   const averageRate = rows.length ? rows.reduce((sum, row) => sum + row.rate, 0) / rows.length : 0;
+  // The tallest thing drawn fills the chart, so ordinary months are not squashed under an empty 100%.
+  const scale = Math.min(100, Math.max(10, targetSaveRate, ...chartRows.map((row) => row.rate)) * 1.15);
   const verifiedPlans = efficiencyPlans.filter((plan) => plan.state === "verified" && plan.outcome);
   const currentOutcomes = current
     ? verifiedPlans.filter((plan) => plan.outcome?.month === current.month)
@@ -40,76 +47,66 @@ export function HistoryView({
     );
   }
 
-  return (
-    <div className="history-view quiet-history">
-      <section className="history-summary" aria-label="History summary">
-        <div>
-          <span className="soft-label">Selected month</span>
-          <strong className={current ? (current.rate >= targetSaveRate ? "good-text" : "bad-text") : ""}>
-            {current ? <MoneyValue formatted={percent(current.rate)} hidden={financialValuesHidden} /> : "No data"}
-          </strong>
-          <p>{current ? `${monthLabel(current.month)} save rate` : `No recorded data for ${monthLabel(currentMonth)}.`}</p>
-        </div>
-        <div>
-          <span className="soft-label">Best month</span>
-          <strong>{best ? monthLabel(best.month) : "None"}</strong>
-          <p>{best ? <><MoneyValue formatted={percent(best.rate)} hidden={financialValuesHidden} /> save rate</> : "No comparison yet"}</p>
-        </div>
-        <div>
-          <span className="soft-label">Average</span>
-          <strong className={averageRate >= targetSaveRate ? "good-text" : "bad-text"}><MoneyValue formatted={percent(averageRate)} hidden={financialValuesHidden} /></strong>
-          <p>Target is <MoneyValue formatted={percent(targetSaveRate, 0)} hidden={financialValuesHidden} /></p>
-        </div>
-      </section>
+  const rate = (value: number, digits?: number) => <MoneyValue formatted={percent(value, digits)} hidden={financialValuesHidden} />;
+  const amount = (value: number) => <MoneyValue formatted={money(value)} hidden={financialValuesHidden} currency="small" />;
+  const running = currentMonth === runningMonth;
 
-      <section className="ledger-panel history-ledger history-chart-panel">
-        <div className="friendly-heading">
-          <div>
-            <span className="panel-kicker">Save-rate trend</span>
-            <h3>Last {chartRows.length} recorded month{chartRows.length === 1 ? "" : "s"}</h3>
-          </div>
-          <p>Choose a bar to review that month.</p>
+  return (
+    <div className="history-view">
+      <section className="history-chart-panel">
+        <div className="history-heading">
+          {current ? (
+            <>
+              <strong className={current.rate >= targetSaveRate ? "good-text" : ""}>{rate(current.rate)}</strong>
+              <p>{monthLabel(current.month)} save rate{running ? " so far" : ""}</p>
+            </>
+          ) : (
+            <>
+              <strong>No data</strong>
+              <p>No recorded data for {monthLabel(currentMonth)}.</p>
+            </>
+          )}
         </div>
 
         <figure className="history-chart" aria-label={financialValuesHidden ? "Monthly save-rate chart. Financial values hidden." : `Monthly save-rate chart. Target ${percent(targetSaveRate, 0)}.`}>
-          <div className="history-chart-plot">
-            <div className="history-target-line" style={{ bottom: financialValuesHidden ? "0%" : `${Math.max(0, Math.min(100, targetSaveRate))}%` }}>
-              <span>Target <MoneyValue formatted={percent(targetSaveRate, 0)} hidden={financialValuesHidden} /></span>
+          <div className="history-chart-plot" data-count={chartRows.length > 6 ? "many" : "few"}>
+            <div className="history-target">
+              <div className="history-target-line" style={{ bottom: financialValuesHidden ? "0%" : `${Math.max(0, Math.min(100, targetSaveRate / scale * 100))}%` }} />
             </div>
-            <div className="history-bars">
-              {chartRows.map((row) => (
-                <button
-                  type="button"
-                  className={`history-bar ${row.month === currentMonth ? "selected" : ""} ${row.rate >= targetSaveRate ? "positive" : "negative"}`}
-                  aria-label={`${monthLabel(row.month)} save rate ${financialValuesHidden ? "financial value hidden" : percent(row.rate)}${row.month === currentMonth ? ", selected" : ""}`}
-                  aria-pressed={row.month === currentMonth}
-                  onClick={() => onSelectMonth?.(row.month)}
-                  key={row.month}
-                >
-                  <span className="history-bar-value" style={{ height: financialValuesHidden ? "3%" : `${Math.max(3, Math.min(100, row.rate))}%` }} />
-                  <small>{monthLabel(row.month).split(" ")[0]}</small>
-                </button>
-              ))}
-            </div>
+            {chartRows.map((row) => (
+              <button
+                type="button"
+                className={`history-bar ${row.month === currentMonth ? "selected" : ""} ${row.month === runningMonth ? "running" : ""}`}
+                aria-label={`${monthLabel(row.month)} save rate ${financialValuesHidden ? "financial value hidden" : percent(row.rate)}${row.month === runningMonth ? " so far" : ""}${row.month === currentMonth ? ", selected" : ""}`}
+                aria-pressed={row.month === currentMonth}
+                onClick={() => onSelectMonth?.(row.month)}
+                key={row.month}
+              >
+                <span className="history-bar-track">
+                  <span className="history-bar-value" style={{ height: financialValuesHidden ? "3%" : `${Math.max(3, Math.min(100, row.rate / scale * 100))}%` }}>
+                    {!financialValuesHidden && <b>{percent(row.rate, 0)}</b>}
+                  </span>
+                </span>
+                <small>{monthLabel(row.month).charAt(0)}<span>{monthLabel(row.month).slice(1, 3)}</span></small>
+              </button>
+            ))}
           </div>
-          <figcaption>Save rate uses confirmed income and recorded spend. The target rule is informational, not a score.</figcaption>
+          <figcaption>
+            <span className="history-target-key" aria-hidden="true" />
+            You promised {rate(targetSaveRate, 0)}. Average {rate(averageRate)}
+            {best && <>, best {monthLabel(best.month)} at {rate(best.rate)}</>}.
+          </figcaption>
         </figure>
       </section>
 
       {current ? (
-        <section className="ledger-panel selected-month-detail">
-          <div className="friendly-heading">
-            <div>
-              <span className="panel-kicker">Selected record</span>
-              <h3>{monthLabel(current.month)}</h3>
-            </div>
-            <strong className={current.rate >= targetSaveRate ? "good-text" : "bad-text"}><MoneyValue formatted={percent(current.rate)} hidden={financialValuesHidden} /></strong>
-          </div>
+        <section className="selected-month-detail">
+          <h2>{monthLabel(current.month)}{running ? " so far" : ""}</h2>
           <dl className="selected-month-metrics">
-            <div><dt>Income</dt><dd><MoneyValue formatted={money(current.income)} hidden={financialValuesHidden} /></dd></div>
-            <div><dt>Spend</dt><dd><MoneyValue formatted={money(current.spend)} hidden={financialValuesHidden} /></dd></div>
-            <div><dt>Saved</dt><dd><MoneyValue formatted={money(current.saved)} hidden={financialValuesHidden} /></dd></div>
-            {current.assetValue > 0 && <div><dt>Asset value</dt><dd><MoneyValue formatted={money(current.assetValue)} hidden={financialValuesHidden} /></dd></div>}
+            <div><dt>Income</dt><dd>{amount(current.income)}</dd></div>
+            <div><dt>Spend</dt><dd>{amount(current.spend)}</dd></div>
+            <div><dt>Saved</dt><dd>{amount(current.saved)}</dd></div>
+            {current.assetValue > 0 && <div><dt>Asset value</dt><dd>{amount(current.assetValue)}</dd></div>}
           </dl>
           {(current.oneOffIncome > 0 || current.protectedIncome > 0) && (
             <p className="history-income-notes">

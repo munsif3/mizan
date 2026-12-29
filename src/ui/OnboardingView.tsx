@@ -55,7 +55,7 @@ export function OnboardingView({
     <main className="app onboarding">
       <section className="onboard-shell">
         <div className="onboard-intro">
-          <div className="wordmark"><span className="wordmark-mark">M</span><span>Mizan</span></div>
+          <div className="wordmark"><img src="/icons/icon-192.png" alt="" /><span>Mizan</span></div>
           <span className="soft-label">Household setup</span>
           <h1>Set up your household</h1>
           <p>

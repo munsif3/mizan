@@ -15,9 +15,9 @@ export function AuthGate({
 
   return (
     <main className="app onboarding">
-      <section className="home-hero tight onboard-wide auth-gate">
+      <section className="home-hero onboard-wide auth-gate">
         <div className="onboard-intro">
-          <div className="wordmark"><span className="wordmark-mark">M</span><span>Mizan</span></div>
+          <div className="wordmark"><img src="/icons/icon-192.png" alt="" /><span>Mizan</span></div>
           <h1>Sign in to continue</h1>
           <p>
             Mizan uses Google sign-in to identify the person accessing the household budget. Once signed in, you can

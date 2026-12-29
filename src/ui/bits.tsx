@@ -206,30 +206,11 @@ export function IconButton({
   );
 }
 
-export function PageHeader({
-  eyebrow,
-  title,
-  description,
-  context,
-  actions,
-}: {
-  eyebrow: string;
-  title: string;
-  description: string;
-  context?: ReactNode;
-  actions: ReactNode;
-}) {
+export function PageHeader({ title, actions }: { title: string; actions?: ReactNode }) {
   return (
     <header className="page-header">
-      <div className="title-lockup">
-        <p className="eyebrow">{eyebrow}</p>
-        <h1>{title}</h1>
-        <span>{description}</span>
-        {context && <div className="page-context">{context}</div>}
-      </div>
-      <div className="page-actions" role="group" aria-label={`${title} actions`}>
-        {actions}
-      </div>
+      <h1>{title}</h1>
+      {actions && <div className="page-actions" role="group" aria-label={`${title} actions`}>{actions}</div>}
     </header>
   );
 }
@@ -337,18 +318,30 @@ export function Disclosure({
   );
 }
 
+/** "LKR 1,200" as its currency and its figure; null when it does not start with a currency code. */
+function currencyAndFigure(formatted: string): [string, string] | null {
+  const match = /^([-\u2212]?)([A-Z]{3})\s?(.+)$/.exec(formatted);
+  return match ? [match[2]!, `${match[1]}${match[3]}`] : null;
+}
+
+/** `currency` keeps the code readable but small, or only for screen readers where the screen already says it. */
 export function MoneyValue({
   formatted,
   hidden = false,
   className = "",
+  currency,
 }: {
   formatted: string;
   hidden?: boolean;
   className?: string;
+  currency?: "small" | "quiet";
 }) {
+  const parts = currency && !hidden ? currencyAndFigure(formatted) : null;
   return (
     <span className={`money-value ${hidden ? "masked" : ""} ${className}`.trim()} aria-label={hidden ? "Financial value hidden" : undefined}>
-      {hidden ? PRIVATE_FINANCIAL_VALUE : formatted}
+      {hidden ? PRIVATE_FINANCIAL_VALUE : parts
+        ? <><span className={currency === "quiet" ? "sr-only" : "money-currency"}>{parts[0]}{"\u00a0"}</span><wbr />{parts[1]}</>
+        : formatted}
     </span>
   );
 }

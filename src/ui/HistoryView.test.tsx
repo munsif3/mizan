@@ -50,9 +50,10 @@ describe("HistoryView selected month", () => {
   it("shows the selected populated month", async () => {
     await render("2026-06");
 
-    expect(container?.textContent).toContain("Selected month");
     expect(container?.textContent).toContain("Jun 2026 save rate");
     expect(container?.textContent).toContain("20.0%");
+    expect(container?.querySelector(".history-bar.selected")?.textContent).toBe("20%Jun");
+    expect(container?.querySelector(".selected-month-detail h2")?.textContent).toBe("Jun 2026");
   });
 
   it("does not fall back to the latest row for an empty selectable month", async () => {
@@ -88,7 +89,7 @@ describe("HistoryView selected month", () => {
     await render("2026-06", [plan]);
     expect(container?.textContent).toContain("Dining · Household: LKR 4000 observed reduction · partial");
     expect(container?.textContent).toContain("not added to saved or save-rate figures");
-    expect(container?.textContent).toContain("SavedLKR 20000");
+    expect(container?.textContent).toMatch(/SavedLKR\s20000/);
   });
 
   it("selects a month from the accessible chart", async () => {

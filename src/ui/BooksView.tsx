@@ -30,13 +30,7 @@ export function BooksView({ onBack, ...props }: HomeViewProps & { onBack: () => 
           <ChevronLeft size={18} strokeWidth={1.8} aria-hidden="true" />
           Balance
         </button>
-        <div>
-          <span className="mz-eyebrow">Household detail</span>
-          <h1 className="mz-display-l">The Books</h1>
-          <p className="mz-body-l">
-            The full record, kept intact and grouped by the question you came here to answer.
-          </p>
-        </div>
+        <h1 className="mz-display-l">The Books</h1>
       </header>
 
       <nav className="books-filter-row" aria-label="The Books sections">

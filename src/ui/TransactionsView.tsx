@@ -3,7 +3,7 @@ import { ChevronRight, RotateCcw, Scissors, Search, SlidersHorizontal, Trash2 } 
 import { ownerOfTransaction } from "../domain/accounts";
 import { categoryOptions } from "../domain/categories";
 import { contributionReferencesTransaction } from "../domain/contributions";
-import { monthLabel } from "../domain/dates";
+import { dayLabel, monthLabel } from "../domain/dates";
 import { kindAllowedFor, kindNeedsCategory, kindNeedsCounterparty, movementInfo, MOVEMENT_OPTIONS } from "../domain/movements";
 import { cleanMerchant } from "../domain/rules";
 import { isSpend, needsClassificationReview, netAmount, spendTotal, type MonthSummary } from "../domain/summary";
@@ -344,6 +344,33 @@ function useTransactionsViewModel({
 
 type TransactionsViewModel = ReturnType<typeof useTransactionsViewModel>;
 
+/** The rows shown, newest day first. */
+function byDay(rows: Transaction[]): { date: string; rows: Transaction[] }[] {
+  const days = new Map<string, Transaction[]>();
+  for (const row of rows) days.set(row.date, [...(days.get(row.date) ?? []), row]);
+  return [...days].sort(([left], [right]) => right.localeCompare(left)).map(([date, dayRows]) => ({ date, rows: dayRows }));
+}
+
+/** What a row is, in as few words as it takes. A row that still needs an answer says so. */
+function RowPurpose({ txn, model }: { txn: Transaction; model: TransactionsViewModel }) {
+  if (needsClassificationReview(txn)) return <b className="needs-sorting">Needs sorting</b>;
+  if (!kindNeedsCategory(txn.kind)) return <>{movementInfo(txn.kind).label}</>;
+  return <>{model.categoryLabel(txn.category)}</>;
+}
+
+function RowAmount({ txn, model }: { txn: Transaction; model: TransactionsViewModel }) {
+  const { transactionMoney, money, financialValuesHidden: hidden } = model;
+  const formatted = transactionMoney(txn, netAmount(txn));
+  // The household's own currency is stated once, above the list. A foreign row keeps its code.
+  const household = formatted.slice(0, 3) === money(0).slice(0, 3);
+  return (
+    <span className={txn.direction === "credit" ? "row-amount credit-amount" : "row-amount"}>
+      {!hidden && txn.direction === "credit" ? "+" : ""}
+      <MoneyValue formatted={formatted} hidden={hidden} currency={household ? "quiet" : "small"} />
+    </span>
+  );
+}
+
 function TransactionFilterBar({ model }: { model: TransactionsViewModel }) {
   const {
     filters, onFiltersChange, filtersOpen, setFiltersOpen, filterCount, summary, monthEnd,
@@ -361,7 +388,7 @@ function TransactionFilterBar({ model }: { model: TransactionsViewModel }) {
               <input
                 type="search"
                 aria-label="Search transactions"
-                placeholder="Search description, account, purpose, or person"
+                placeholder="Search"
                 value={filters.query ?? ""}
                 onChange={(event) => onFiltersChange({ ...filters, query: event.target.value || undefined })}
               />
@@ -373,10 +400,10 @@ function TransactionFilterBar({ model }: { model: TransactionsViewModel }) {
               onClick={() => setFiltersOpen((current) => !current)}
             >
               <SlidersHorizontal size={18} aria-hidden="true" />
-              Filters{filterCount ? ` (${filterCount})` : ""}
+              <span>Filters{filterCount ? ` (${filterCount})` : ""}</span>
             </Button>
           </div>
-          <div className={`toolbar-filters filter-panel ${filtersOpen ? "open" : ""}`} aria-label="Ledger filters">
+          <div className={`filter-panel ${filtersOpen ? "open" : ""}`} aria-label="Ledger filters">
             <label><span>From</span><input aria-label="From date" type="date" min={`${summary.month}-01`} max={monthEnd} value={filters.dateFrom ?? ""} onChange={(event) => onFiltersChange({ ...filters, dateFrom: event.target.value || undefined })} /></label>
             <label><span>To</span><input aria-label="To date" type="date" min={`${summary.month}-01`} max={monthEnd} value={filters.dateTo ?? ""} onChange={(event) => onFiltersChange({ ...filters, dateTo: event.target.value || undefined })} /></label>
             <label><span>Purpose</span><select aria-label="What for" value={filters.category} onChange={(event) => onFiltersChange({ ...filters, category: event.target.value as CategoryKey | "all" })}>
@@ -426,21 +453,22 @@ function TransactionsBody({ model }: { model: TransactionsViewModel }) {
   const {
     summary, money, transactionMoney, financialValuesHidden, onResetClassification, onUnlinkCommitment,
     onSplit, onRemove, onOpenImport, onAddTransaction, linkedIncome, setSelectedTransactionId,
-    pendingDelete, setPendingDelete, categoryLabel, beneficiaryLabel, counterpartyName, visible,
+    pendingDelete, setPendingDelete, beneficiaryLabel, counterpartyName, visible,
     selectedTransaction, clearAllFilters, canReset, confirmRemove, deleteWarning, controls,
     accountControl, contributionControl,
   } = model;
+  const days = byDay(visible);
 
   return (
     <div className="household-home">
       <section className="panel transactions-panel">
-        <div className="section-title ledger-heading">
-          <div>
-            <h3>Monthly transactions</h3>
-            <p className="muted">Full ledger: {visible.length} rows. <MoneyValue formatted={money(spendTotal(visible))} hidden={financialValuesHidden} /> counts as spend; credits and transfers remain visible but are excluded.</p>
-          </div>
-        </div>
         <TransactionFilterBar model={model} />
+        {!!visible.length && (
+          <p className="ledger-total">
+            <strong><MoneyValue formatted={money(spendTotal(visible))} hidden={financialValuesHidden} currency="small" /></strong>{" "}
+            <span>spent in {visible.length} row{visible.length === 1 ? "" : "s"}. Money in and transfers are listed, not counted.</span>
+          </p>
+        )}
         {!visible.length && (
           <EmptyState
             eyebrow={summary.monthTransactions.length ? "No matching activity" : "No recorded activity"}
@@ -476,37 +504,32 @@ function TransactionsBody({ model }: { model: TransactionsViewModel }) {
                 <th>Date</th>
                 <th>Description</th>
                 <th>Account</th>
-                <th>Purpose / who it was for</th>
-                <th className="right">Net</th>
-                <th />
+                <th>What and who for</th>
+                <th className="right">Amount</th>
+                <th><span className="sr-only">Details</span></th>
               </tr>
             </thead>
             <tbody>
-              {visible.map((txn) => {
+              {days.flatMap((day) => day.rows.map((txn, index) => {
                 const badge = movementInfo(txn.kind).badge;
                 return (
-                  <tr key={txn.id}>
-                    <td>{txn.date}</td>
+                  <tr key={txn.id} className={index === 0 ? "day-start" : ""}>
+                    <td>{index === 0 ? dayLabel(txn.date) : <span className="sr-only">{dayLabel(txn.date)}</span>}</td>
                     <td>
                       <button type="button" className="transaction-open-button" onClick={() => setSelectedTransactionId(txn.id)}>
                         <strong>{txn.description}</strong>
-                        <span>Open details</span>
                       </button>
                       {badge && <small className="movement-badge">{badge}{counterpartyName(txn.counterpartyId) ? ` · ${counterpartyName(txn.counterpartyId)}` : ""}</small>}
                       {linkedIncome.has(txn.id) && <small className="movement-badge income-linked-badge">Linked income evidence</small>}
                       {txn.note && <small>{txn.note}</small>}
                     </td>
-                    <td><span className="transaction-account">{txn.account}</span></td>
+                    <td>{txn.account}</td>
                     <td>
-                      <div className="classification-summary">
-                        <span>{categoryLabel(txn.category)}</span>
-                        <small>{beneficiaryLabel(txn.beneficiary)} · {movementInfo(txn.kind).label}</small>
-                      </div>
+                      <RowPurpose txn={txn} model={model} />
+                      {isSpend(txn) && txn.beneficiary.type !== "unassigned" && <small>{beneficiaryLabel(txn.beneficiary)}</small>}
                     </td>
                     <td className="right">
-                      <strong className={txn.direction === "credit" ? "credit-amount" : ""}>
-                        {!financialValuesHidden && txn.direction === "credit" ? "+" : ""}<MoneyValue formatted={transactionMoney(txn, netAmount(txn))} hidden={financialValuesHidden} />
-                      </strong>
+                      <RowAmount txn={txn} model={model} />
                       {txn.split && <small>{txn.split.mine}/{txn.split.of} of <MoneyValue formatted={transactionMoney(txn, txn.amount)} hidden={financialValuesHidden} /></small>}
                     </td>
                     <td className="row-actions">
@@ -514,27 +537,27 @@ function TransactionsBody({ model }: { model: TransactionsViewModel }) {
                     </td>
                   </tr>
                 );
-              })}
+              }))}
             </tbody>
           </table>
         </div>
         <div className="transaction-cards">
-          {visible.map((txn) => (
-            <article className="transaction-card" key={txn.id}>
-              <button type="button" className="transaction-card-open" onClick={() => setSelectedTransactionId(txn.id)}>
-                <span className="transaction-card-copy">
-                  <strong>{txn.description}</strong>
-                  <small>{txn.date} · {txn.account}</small>
-                  <span>{categoryLabel(txn.category)} · {beneficiaryLabel(txn.beneficiary)}</span>
-                </span>
-                <span className="transaction-card-value">
-                  <b className={txn.direction === "credit" ? "credit-amount" : ""}>
-                    {!financialValuesHidden && txn.direction === "credit" ? "+" : ""}<MoneyValue formatted={transactionMoney(txn, netAmount(txn))} hidden={financialValuesHidden} />
-                  </b>
-                  <ChevronRight size={18} aria-hidden="true" />
-                </span>
-              </button>
-            </article>
+          {days.map((day) => (
+            <section key={day.date}>
+              <h2>{dayLabel(day.date)}</h2>
+              {day.rows.map((txn) => (
+                <button type="button" className="transaction-card-open" key={txn.id} onClick={() => setSelectedTransactionId(txn.id)}>
+                  <span className="transaction-card-copy">
+                    <strong>{txn.description}</strong>
+                    <small>
+                      <RowPurpose txn={txn} model={model} />
+                      {isSpend(txn) && txn.beneficiary.type !== "unassigned" && ` · ${beneficiaryLabel(txn.beneficiary)}`} · {txn.account}
+                    </small>
+                  </span>
+                  <RowAmount txn={txn} model={model} />
+                </button>
+              ))}
+            </section>
           ))}
         </div>
         </>}
@@ -543,7 +566,7 @@ function TransactionsBody({ model }: { model: TransactionsViewModel }) {
       {selectedTransaction && (
         <Modal
           title={selectedTransaction.description}
-          meta={`${selectedTransaction.date} · ${selectedTransaction.account}`}
+          meta={`${dayLabel(selectedTransaction.date)} · ${selectedTransaction.account}`}
           variant="drawer"
           onClose={() => setSelectedTransactionId(null)}
         >
