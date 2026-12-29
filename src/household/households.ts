@@ -9,6 +9,7 @@ import {
   type CloudCsvPreset,
   type CloudMerchantRule,
   type CloudSettings,
+  type CloudSnapshotManifest,
   type HouseholdMeta,
 } from "./types";
 
@@ -165,7 +166,7 @@ export function cloudCollectionsToAppData(collections: Partial<CloudCollections>
   });
 }
 
-export function createCloudSnapshotManifest(activeRevision: string, versionToken: string, updatedBy: string, now = new Date().toISOString()) {
+export function createCloudSnapshotManifest(activeRevision: string, versionToken: string, updatedBy: string, now = new Date().toISOString()): CloudSnapshotManifest {
   return {
     schemaVersion: CLOUD_SNAPSHOT_MANIFEST_VERSION,
     activeRevision,

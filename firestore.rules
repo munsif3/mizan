@@ -61,8 +61,9 @@ service cloud.firestore {
     function validManifest(collectionId, data) {
       return collectionId != "snapshotManifest"
         || (
-          data.keys().hasOnly(["schemaVersion", "activeRevision", "versionToken", "updatedAt", "updatedBy"])
+          data.keys().hasOnly(["schemaVersion", "activeRevision", "versionToken", "changes", "updatedAt", "updatedBy"])
           && data.schemaVersion == 1
+          && (!("changes" in data) || (data.changes is list && data.changes.size() <= 80))
           && data.activeRevision is string
           && data.versionToken is string && data.versionToken.size() > 0
           && data.updatedAt is string

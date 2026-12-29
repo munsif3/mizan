@@ -201,7 +201,7 @@ describe("Firestore household loading", () => {
   });
 
   it("skips only the listener snapshot represented by the completed initial load", async () => {
-    const manifest = { schemaVersion: 1, activeRevision: "rev_1", updatedAt: "2026-07-12T00:00:00.000Z", updatedBy: "user-1" };
+    let manifest = { schemaVersion: 1, activeRevision: "rev_1", updatedAt: "2026-07-12T00:00:00.000Z", updatedBy: "user-1" };
     firestore.getDoc.mockImplementation((ref: { path: string }) => Promise.resolve(
       docSnapshot(ref.path.endsWith("snapshotManifest/current") ? manifest : ref.path.endsWith("snapshots/rev_1") ? cloud.settings : null),
     ));
@@ -222,7 +222,8 @@ describe("Firestore household loading", () => {
     expect(firestore.getDocs).toHaveBeenCalledTimes(readsAfterLoad);
     expect(onData).not.toHaveBeenCalled();
 
-    snapshotListener?.(docSnapshot({ ...manifest, updatedAt: "2026-07-12T01:00:00.000Z" }));
+    manifest = { ...manifest, updatedAt: "2026-07-12T01:00:00.000Z" };
+    snapshotListener?.(docSnapshot(manifest));
     await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(1));
     expect(firestore.getDocs).toHaveBeenCalledTimes(readsAfterLoad + 13);
   });

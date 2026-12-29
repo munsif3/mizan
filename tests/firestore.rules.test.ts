@@ -19,8 +19,12 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Firestore } from "firebase/firestore";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppData, Transaction } from "../src/domain/types";
+import { FirestoreHouseholdRepository } from "../src/household/firestoreRepository";
 import { CLOUD_HOUSEHOLD_SCHEMA_VERSION } from "../src/household/types";
+import { emptyData } from "../src/storage/schema";
 
 const PROJECT_ID = "demo-mizan";
 const HOUSEHOLD_ID = "hh_rules123";
@@ -489,6 +493,70 @@ describe("Firestore household authorization", () => {
     await assertFails(setDoc(manifestRef, { ...wellFormed, versionToken: "" }));
     // Unexpected extra field.
     await assertFails(setDoc(manifestRef, { ...wellFormed, injected: true }));
+    // The optional list of recent saves, bounded so the marker itself stays small.
+    const change = { from: "token_0", to: "token_1", docs: ["transactions/txn_1"] };
+    await assertSucceeds(setDoc(manifestRef, { ...wellFormed, changes: [change] }));
+    await assertFails(setDoc(manifestRef, { ...wellFormed, changes: "transactions/txn_1" }));
+    await assertFails(setDoc(manifestRef, { ...wellFormed, changes: Array.from({ length: 81 }, () => change) }));
+  });
+
+  it("lets two members save through the app and pick up only each other's changes", async () => {
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const meta = householdMeta();
+      await setDoc(doc(context.firestore(), META_PATH), {
+        ...meta,
+        membersByUid: {
+          ...meta.membersByUid,
+          member: { role: "member", displayName: "Member", email: "member@example.com", joinedAt: "2026-07-15T00:01:00.000Z" },
+        },
+      });
+    });
+    const repositoryFor = (uid: string) => new FirestoreHouseholdRepository(
+      environment.authenticatedContext(uid).firestore() as unknown as Firestore, HOUSEHOLD_ID, uid,
+    );
+    const row = (id: string, date: string): Transaction => ({
+      id, date, description: `ROW ${id}`, amount: 100, category: "uncategorized", beneficiary: { type: "unassigned" },
+      account: "TEST 0001", note: "", source: "imported", direction: "debit", kind: "expense",
+    });
+    const start = emptyData();
+    start.transactions = Array.from({ length: 600 }, (_, index) => row(`t${index}`, "2026-06-15"));
+    start.merchantRules = { SHOP: { category: "food" } as AppData["merchantRules"][string] };
+
+    const owner = repositoryFor("owner");
+    const member = repositoryFor("member");
+    await owner.save(start);
+    let theirs = await member.load();
+    expect(theirs.transactions).toHaveLength(600);
+    const stop = member.subscribe((data) => { theirs = data; }, (message) => { throw new Error(message); }, { skipInitial: true });
+
+    const next: AppData = {
+      ...start,
+      transactions: [row("early", "2026-01-02"), ...start.transactions.filter((item) => item.id !== "t5")]
+        .map((item) => (item.id === "t9" ? { ...item, category: "food" as const } : item)),
+    };
+    await owner.save(next);
+    await vi.waitFor(() => expect(theirs.transactions[0]?.id).toBe("early"), { timeout: 5_000 });
+    expect(theirs.transactions.map((item) => item.id)).toEqual(next.transactions.map((item) => item.id));
+    expect(theirs.transactions.find((item) => item.id === "t9")?.category).toBe("food");
+
+    await member.save({ ...theirs, merchantRules: { ...theirs.merchantRules, CAFE: { category: "food" } as AppData["merchantRules"][string] } });
+    await expect(owner.save(start)).rejects.toThrow(/changed on another device/);
+    const settled = await owner.load();
+    expect(Object.keys(settled.merchantRules).sort()).toEqual(["CAFE", "SHOP"]);
+    expect(settled).toEqual(await repositoryFor("owner").load());
+    stop();
+
+    // A save the server refuses must not be remembered as saved.
+    const access = (role: string) => environment.withSecurityRulesDisabled((context) =>
+      updateDoc(doc(context.firestore(), META_PATH), { "membersByUid.member.role": role }));
+    const latest = await member.load();
+    const edited = { ...latest, transactions: latest.transactions.filter((item) => item.id !== "t7") };
+    await access("paused");
+    await expect(member.save(edited)).rejects.toThrow();
+    await access("member");
+    expect((await repositoryFor("owner").load()).transactions.some((item) => item.id === "t7")).toBe(true);
+    await member.save(edited);
+    expect((await repositoryFor("owner").load()).transactions).toEqual(edited.transactions);
   });
 
   it("rejects poison-pill schema versions and oversized documents", async () => {

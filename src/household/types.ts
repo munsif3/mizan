@@ -81,11 +81,20 @@ export interface CloudCollections {
   csvPresets: CloudCsvPreset[];
 }
 
+/** One save: the documents it wrote or deleted, as `collection/id`. */
+export interface CloudChange {
+  from: string;
+  to: string;
+  docs: string[];
+}
+
 export interface CloudSnapshotManifest {
   schemaVersion: typeof CLOUD_SNAPSHOT_MANIFEST_VERSION;
   activeRevision: string;
   /** Unique compare-and-swap identity; timestamps are informational only. */
   versionToken: string;
+  /** Recent saves, oldest first, so a device can fetch only what it missed. */
+  changes?: CloudChange[];
   updatedAt: string;
   updatedBy: string;
 }

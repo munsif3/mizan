@@ -15,6 +15,7 @@ import {
   writeBatch,
   type DocumentData,
   type Firestore,
+  type Transaction as FirestoreTransaction,
   type WriteBatch,
 } from "firebase/firestore";
 import type { AuthUser } from "../auth/authStore";
@@ -31,6 +32,8 @@ import {
   safeDocId,
 } from "./households";
 import type {
+  CloudChange,
+  CloudCollections,
   CloudCsvPreset,
   CloudMerchantRule,
   CloudSnapshotManifest,
@@ -41,6 +44,7 @@ import type {
 } from "./types";
 import { loadLegacyManifestlessHousehold } from "./legacyManifestlessFirestoreAdapter";
 import { reportDiagnostic } from "../platform/diagnostics";
+import { appendChange, changesSince, planOrder, readChanges, sameDocument, type StoredDocs } from "./syncPlan";
 
 const META_DOC = "current";
 const SETTINGS_DOC = "current";
@@ -51,7 +55,7 @@ const BATCH_LIMIT = 450;
 // firestore.rules looks up each copied settlement, and Firebase allows 20 lookups per batch.
 const SETTLEMENT_BATCH_LIMIT = 8;
 
-/** The per-revision snapshot subcollections, used when pruning a revision. */
+/** The subcollections that make up one snapshot revision. */
 const SNAPSHOT_DATA_COLLECTIONS = [
   "transactions",
   "sharedContributions",
@@ -73,6 +77,22 @@ const SNAPSHOT_DATA_COLLECTIONS = [
 const SNAPSHOT_RETENTION_GRACE_MS = 60 * 60 * 1000;
 
 type BatchJob = (batch: WriteBatch) => void;
+type DataCollection = (typeof SNAPSHOT_DATA_COLLECTIONS)[number];
+type HouseholdDocs = Record<DataCollection, StoredDocs>;
+
+/** One document a save has to write, or delete when `next` is null. */
+interface DocumentChange {
+  name: DataCollection;
+  id: string;
+  next: DocumentData | null;
+}
+
+/** The household exactly as Firestore last confirmed it, so a save compares without reading it all again. */
+interface ConfirmedHousehold {
+  settings: CloudSettings;
+  docs: HouseholdDocs;
+  changes: CloudChange[];
+}
 
 function metaRef(db: Firestore, householdId: string) {
   return doc(db, "households", householdId, "meta", META_DOC);
@@ -133,10 +153,6 @@ function manifestVersion(manifest: Partial<CloudSnapshotManifest>): string {
 
 function cleanForFirestore(value: unknown): DocumentData {
   return JSON.parse(JSON.stringify(value)) as DocumentData;
-}
-
-function sameDocument(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function withoutWriteMetadata(value: DocumentData): DocumentData {
@@ -208,97 +224,102 @@ async function commitJobs(db: Firestore, jobs: BatchJob[], limit = BATCH_LIMIT):
 
 type FirestoreCollectionRef = ReturnType<typeof collection>;
 
-async function orderedCollection<T>(ref: FirestoreCollectionRef): Promise<T[]> {
+async function readCollection(ref: FirestoreCollectionRef): Promise<StoredDocs> {
   const snapshot = await getDocs(ref);
-  return snapshot.docs
-    .map((item) => ({ order: Number(item.data()[ORDER_FIELD] ?? 0), data: stripOrder<T>(item.data()) }))
+  return new Map(snapshot.docs.map((item) => [item.id, item.data()]));
+}
+
+function orderedItems<T>(docs: StoredDocs): T[] {
+  return [...docs.values()]
+    .map((data) => ({ order: Number(data[ORDER_FIELD] ?? 0), data: stripOrder<T>(data) }))
     .sort((a, b) => a.order - b.order)
     .map((item) => item.data);
 }
 
-async function keyedCollection<T>(ref: FirestoreCollectionRef): Promise<T[]> {
-  const snapshot = await getDocs(ref);
-  return snapshot.docs.map((item) => item.data() as T);
+function keyedItems<T>(docs: StoredDocs): T[] {
+  return [...docs.values()] as T[];
 }
 
-async function replaceOrderedCollectionJobs<T>(
-  ref: FirestoreCollectionRef,
-  items: T[],
-  idOf: (item: T) => string,
-): Promise<BatchJob[]> {
-  const existing = await getDocs(ref);
-  const existingById = new Map(existing.docs.map((item) => [item.id, item.data()]));
-  const nextIds = new Set(items.map(idOf));
-  const jobs: BatchJob[] = existing.docs
-    .filter((item) => !nextIds.has(item.id))
-    .map((item) => (batch) => batch.delete(item.ref));
-
-  items.forEach((item, order) => {
-    const id = idOf(item);
-    const next = cleanForFirestore({ ...item, [ORDER_FIELD]: order });
-    const current = existingById.get(id);
-    if (!current || !sameDocument(current, next)) jobs.push((batch) => batch.set(doc(ref, id), next));
+function appDataFromDocs(settings: CloudSettings, docs: HouseholdDocs): AppData {
+  return cloudCollectionsToAppData({
+    settings,
+    transactions: orderedItems<Transaction>(docs.transactions),
+    sharedContributions: orderedItems<SharedContribution>(docs.sharedContributions),
+    settlements: orderedItems<Settlement>(docs.settlements),
+    accounts: orderedItems<Account>(docs.accounts),
+    fixedCosts: orderedItems<FixedCost>(docs.fixedCosts),
+    assetHoldings: orderedItems<AssetHolding>(docs.assetHoldings),
+    incomeReceipts: orderedItems<IncomeReceipt>(docs.incomeReceipts),
+    efficiencyPlans: orderedItems<EfficiencyPlan>(docs.efficiencyPlans),
+    members: orderedItems<Member>(docs.members),
+    customCategories: orderedItems<CustomCategory>(docs.customCategories),
+    counterparties: orderedItems<Counterparty>(docs.counterparties),
+    merchantRules: keyedItems<CloudMerchantRule>(docs.merchantRules),
+    csvPresets: keyedItems<CloudCsvPreset>(docs.csvPresets),
   });
-  return jobs;
+}
+
+function orderedDocs(items: Array<{ id: string }>, stored?: StoredDocs): StoredDocs {
+  const orders = planOrder(items.map((item) => item.id), (id) => stored?.get(id)?.[ORDER_FIELD]);
+  return new Map(items.map((item, index) => {
+    const next = cleanForFirestore({ ...item, [ORDER_FIELD]: orders[index] });
+    const current = stored?.get(item.id);
+    return [item.id, current && sameDocument(current, next) ? current : next];
+  }));
 }
 
 /** Settlement documents are immutable ledger evidence: only missing ids may be appended. */
-async function appendOnlyCollectionJobs<T>(
-  ref: FirestoreCollectionRef,
-  items: T[],
-  idOf: (item: T) => string,
-): Promise<BatchJob[]> {
-  const existing = await getDocs(ref);
-  const existingIds = new Set(existing.docs.map((item) => item.id));
-  return items
-    .map((item, order) => ({ item, order, id: idOf(item) }))
-    .filter(({ id }) => !existingIds.has(id))
-    .map(({ item, order, id }) => (batch) => batch.set(
-      doc(ref, id),
-      cleanForFirestore({ ...item, [ORDER_FIELD]: order }),
-    ));
+function settlementDocs(items: Settlement[], stored?: StoredDocs): StoredDocs {
+  const next: StoredDocs = new Map(stored);
+  items.forEach((item, order) => {
+    if (!next.has(item.id)) next.set(item.id, cleanForFirestore({ ...item, [ORDER_FIELD]: order }));
+  });
+  return next;
 }
 
-async function replaceKeyedCollectionJobs<T>(
-  ref: FirestoreCollectionRef,
-  items: T[],
-  idOf: (item: T) => string,
-): Promise<BatchJob[]> {
-  const existing = await getDocs(ref);
-  const existingById = new Map(existing.docs.map((item) => [item.id, item.data()]));
-  const nextIds = new Set(items.map(idOf));
-  const jobs: BatchJob[] = existing.docs
-    .filter((item) => !nextIds.has(item.id))
-    .map((item) => (batch) => batch.delete(item.ref));
-
-  for (const item of items) {
+function keyedDocs<T>(items: T[], idOf: (item: T) => string, stored?: StoredDocs): StoredDocs {
+  return new Map(items.map((item) => {
     const id = idOf(item);
     const next = cleanForFirestore(item);
-    const current = existingById.get(id);
-    if (!current || !sameDocument(withoutWriteMetadata(current), withoutWriteMetadata(next))) {
-      jobs.push((batch) => batch.set(doc(ref, id), next));
-    }
-  }
-  return jobs;
+    const current = stored?.get(id);
+    return [id, current && sameDocument(withoutWriteMetadata(current), withoutWriteMetadata(next)) ? current : next];
+  }));
 }
 
-function appendOrderedCollectionJobs<T>(
-  ref: FirestoreCollectionRef,
-  items: T[],
-  idOf: (item: T) => string,
-): BatchJob[] {
-  return items.map((item, order) => (batch) => batch.set(
-    doc(ref, idOf(item)),
-    cleanForFirestore({ ...item, [ORDER_FIELD]: order }),
-  ));
+/** Every document the household should hold. A document that is unchanged is the stored one itself. */
+function householdDocs(cloud: CloudCollections, stored?: HouseholdDocs): HouseholdDocs {
+  return {
+    transactions: orderedDocs(cloud.transactions, stored?.transactions),
+    sharedContributions: orderedDocs(cloud.sharedContributions, stored?.sharedContributions),
+    settlements: settlementDocs(cloud.settlements, stored?.settlements),
+    accounts: orderedDocs(cloud.accounts, stored?.accounts),
+    fixedCosts: orderedDocs(cloud.fixedCosts, stored?.fixedCosts),
+    assetHoldings: orderedDocs(cloud.assetHoldings, stored?.assetHoldings),
+    incomeReceipts: orderedDocs(cloud.incomeReceipts, stored?.incomeReceipts),
+    efficiencyPlans: orderedDocs(cloud.efficiencyPlans, stored?.efficiencyPlans),
+    members: orderedDocs(cloud.members, stored?.members),
+    customCategories: orderedDocs(cloud.customCategories, stored?.customCategories),
+    counterparties: orderedDocs(cloud.counterparties, stored?.counterparties),
+    merchantRules: keyedDocs(cloud.merchantRules, (item) => safeDocId("rule", item.key), stored?.merchantRules),
+    csvPresets: keyedDocs(cloud.csvPresets, (item) => safeDocId("csv", item.signature), stored?.csvPresets),
+  };
 }
 
-function appendKeyedCollectionJobs<T>(
-  ref: FirestoreCollectionRef,
-  items: T[],
-  idOf: (item: T) => string,
-): BatchJob[] {
-  return items.map((item) => (batch) => batch.set(doc(ref, idOf(item)), cleanForFirestore(item)));
+function changedDocs(stored: HouseholdDocs, next: HouseholdDocs): DocumentChange[] {
+  return SNAPSHOT_DATA_COLLECTIONS.flatMap((name): DocumentChange[] => [
+    ...[...stored[name].keys()].filter((id) => !next[name].has(id)).map((id) => ({ name, id, next: null })),
+    ...[...next[name]].filter(([id, data]) => stored[name].get(id) !== data).map(([id, data]) => ({ name, id, next: data })),
+  ]);
+}
+
+/** A change log entry this version understands: a known collection and one document id. */
+function isDocumentPath(path: string): boolean {
+  const [name, id, ...rest] = path.split("/");
+  return Boolean(id) && rest.length === 0 && (SNAPSHOT_DATA_COLLECTIONS as readonly string[]).includes(name!);
+}
+
+function documentCount(docs: HouseholdDocs): number {
+  return SNAPSHOT_DATA_COLLECTIONS.reduce((total, name) => total + docs[name].size, 0);
 }
 
 export async function loadUserHouseholds(db: Firestore, uid: string): Promise<UserHouseholdLink[]> {
@@ -468,6 +489,8 @@ export class FirestoreHouseholdRepository implements DataRepository {
   readonly mode = "cloud" as const;
   private activeRevision = "";
   private loadedManifestVersion = "";
+  private confirmed: ConfirmedHousehold | null = null;
+  private turn: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly db: Firestore,
@@ -492,182 +515,190 @@ export class FirestoreHouseholdRepository implements DataRepository {
     await setDoc(doc(monthlyClosesCollection(this.db, this.householdId), record.id), cleanForFirestore(record));
   }
 
-  private async loadCollections(
-    settings: CloudSettings,
-    collectionFor: (name: string) => FirestoreCollectionRef,
-  ): Promise<AppData> {
-    const [
-      transactions,
-      sharedContributions,
-      settlements,
-      accounts,
-      fixedCosts,
-      assetHoldings,
-      incomeReceipts,
-      efficiencyPlans,
-      members,
-      customCategories,
-      counterparties,
-      merchantRules,
-      csvPresets,
-    ] = await Promise.all([
-      orderedCollection<Transaction>(collectionFor("transactions")),
-      orderedCollection<SharedContribution>(collectionFor("sharedContributions")),
-      orderedCollection<Settlement>(collectionFor("settlements")),
-      orderedCollection<Account>(collectionFor("accounts")),
-      orderedCollection<FixedCost>(collectionFor("fixedCosts")),
-      orderedCollection<AssetHolding>(collectionFor("assetHoldings")),
-      orderedCollection<IncomeReceipt>(collectionFor("incomeReceipts")),
-      orderedCollection<EfficiencyPlan>(collectionFor("efficiencyPlans")),
-      orderedCollection<Member>(collectionFor("members")),
-      orderedCollection<CustomCategory>(collectionFor("customCategories")),
-      orderedCollection<Counterparty>(collectionFor("counterparties")),
-      keyedCollection<CloudMerchantRule>(collectionFor("merchantRules")),
-      keyedCollection<CloudCsvPreset>(collectionFor("csvPresets")),
-    ]);
-    return cloudCollectionsToAppData({
-      settings,
-      transactions,
-      sharedContributions,
-      settlements,
-      accounts,
-      fixedCosts,
-      assetHoldings,
-      incomeReceipts,
-      efficiencyPlans,
-      members,
-      customCategories,
-      counterparties,
-      merchantRules,
-      csvPresets,
-    });
+  /** Loads, saves and catch-ups each read and replace the confirmed copy, so they take turns. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.turn.catch(() => undefined).then(work);
+    this.turn = next;
+    return next;
   }
 
-  async load(): Promise<AppData> {
+  private async readDocs(collectionFor: (name: DataCollection) => FirestoreCollectionRef): Promise<HouseholdDocs> {
+    return Object.fromEntries(await Promise.all(
+      SNAPSHOT_DATA_COLLECTIONS.map(async (name) => [name, await readCollection(collectionFor(name))] as const),
+    )) as HouseholdDocs;
+  }
+
+  load(): Promise<AppData> {
+    return this.inTurn(() => this.loadCurrent());
+  }
+
+  private async loadCurrent(): Promise<AppData> {
     const manifestSnapshot = await getDoc(snapshotManifestRef(this.db, this.householdId));
     if (manifestSnapshot.exists()) {
       const manifest = manifestSnapshot.data() as Partial<CloudSnapshotManifest>;
       if (manifest.schemaVersion !== 1 || typeof manifest.activeRevision !== "string" || !manifest.activeRevision) {
         throw new Error("This household snapshot manifest is not readable.");
       }
-      const revisionSnapshot = await getDoc(snapshotRef(this.db, this.householdId, manifest.activeRevision));
-      if (!revisionSnapshot.exists()) throw new Error("The active household snapshot is incomplete.");
-      const cloudSettings = revisionSnapshot.data() as CloudSettings;
-      this.activeRevision = manifest.activeRevision;
-      this.loadedManifestVersion = manifestVersion(manifest);
-      return this.loadCollections(
-        cloudSettings,
-        (name) => snapshotCollection(this.db, this.householdId, manifest.activeRevision!, name),
-      );
+      return await this.catchUp(manifest) ?? await this.loadRevision(manifest, manifest.activeRevision);
     }
 
     this.activeRevision = "";
     this.loadedManifestVersion = "";
+    this.confirmed = null;
     return loadLegacyManifestlessHousehold(
       async () => {
         const settings = await getDoc(settingsRef(this.db, this.householdId));
         return settings.exists() ? settings.data() as CloudSettings : null;
       },
-      (cloudSettings) => this.loadCollections(
+      async (cloudSettings) => appDataFromDocs(
         cloudSettings,
-        (name) => householdCollection(this.db, this.householdId, name),
+        await this.readDocs((name) => householdCollection(this.db, this.householdId, name)),
       ),
     );
   }
 
-  async save(data: AppData): Promise<void> {
+  /** Read a whole revision: one Firestore read for every document in the household. */
+  private async loadRevision(manifest: Partial<CloudSnapshotManifest>, revision: string): Promise<AppData> {
+    const revisionSnapshot = await getDoc(snapshotRef(this.db, this.householdId, revision));
+    if (!revisionSnapshot.exists()) throw new Error("The active household snapshot is incomplete.");
+    const settings = revisionSnapshot.data() as CloudSettings;
+    const docs = await this.readDocs((name) => snapshotCollection(this.db, this.householdId, revision, name));
+    const data = appDataFromDocs(settings, docs);
+    this.activeRevision = revision;
+    this.loadedManifestVersion = manifestVersion(manifest);
+    this.confirmed = { settings, docs, changes: readChanges(manifest.changes) };
+    return data;
+  }
+
+  /**
+   * Bring the confirmed copy up to `manifest` by reading only the documents its
+   * change log names. Null means the log cannot vouch for every change since the
+   * copy was made, so the caller has to read the whole revision.
+   */
+  private async catchUp(manifest: Partial<CloudSnapshotManifest>): Promise<AppData | null> {
+    const { confirmed } = this;
+    if (!confirmed || manifest.activeRevision !== this.activeRevision) return null;
+    const version = manifestVersion(manifest);
+    if (version === this.loadedManifestVersion) return appDataFromDocs(confirmed.settings, confirmed.docs);
+    const changes = readChanges(manifest.changes);
+    const paths = changesSince(changes, this.loadedManifestVersion, version);
+    if (!paths || paths.length >= documentCount(confirmed.docs) || !paths.every(isDocumentPath)) return null;
+
+    const root = snapshotRef(this.db, this.householdId, this.activeRevision);
+    const [settings, ...changed] = await Promise.all([
+      getDoc(root),
+      ...paths.map((path) => getDoc(doc(root, path))),
+    ]);
+    if (!settings!.exists()) return null;
+    const docs = Object.fromEntries(
+      SNAPSHOT_DATA_COLLECTIONS.map((name) => [name, new Map(confirmed.docs[name])]),
+    ) as HouseholdDocs;
+    for (const [index, path] of paths.entries()) {
+      const [name, id] = path.split("/") as [DataCollection, string];
+      const snapshot = changed[index]!;
+      if (snapshot.exists()) docs[name].set(id, snapshot.data()!);
+      else docs[name].delete(id);
+    }
+    const next = { settings: settings!.data() as CloudSettings, docs, changes };
+    const data = appDataFromDocs(next.settings, docs);
+    this.confirmed = next;
+    this.loadedManifestVersion = version;
+    return data;
+  }
+
+  /** Write only if no other device has saved since this copy was confirmed. */
+  private async commitAgainstLoadedManifest(
+    applyWrites: (transaction: FirestoreTransaction) => void,
+    conflictMessage = "This household changed on another device. Reload before saving your edit.",
+  ): Promise<void> {
+    const expectedRevision = this.activeRevision;
+    const expectedVersion = this.loadedManifestVersion;
+    await runTransaction(this.db, async (transaction) => {
+      const currentSnapshot = await transaction.get(snapshotManifestRef(this.db, this.householdId));
+      const current = currentSnapshot.exists() ? currentSnapshot.data() as Partial<CloudSnapshotManifest> : null;
+      const unchanged = expectedRevision
+        ? current?.activeRevision === expectedRevision && manifestVersion(current ?? {}) === expectedVersion
+        : current === null;
+      if (!unchanged) throw new Error(conflictMessage);
+      applyWrites(transaction);
+    });
+  }
+
+  save(data: AppData): Promise<void> {
+    return this.inTurn(() => this.saveCurrent(data));
+  }
+
+  private async saveCurrent(data: AppData): Promise<void> {
     const now = new Date().toISOString();
     const cloud = appDataToCloudCollections(data, this.uid, now);
-    const commitAgainstLoadedManifest = async (applyWrites: (transaction: Parameters<Parameters<typeof runTransaction>[1]>[0]) => void) => {
-      const expectedRevision = this.activeRevision;
-      const expectedVersion = this.loadedManifestVersion;
-      await runTransaction(this.db, async (transaction) => {
-        const currentSnapshot = await transaction.get(snapshotManifestRef(this.db, this.householdId));
-        const current = currentSnapshot.exists() ? currentSnapshot.data() as Partial<CloudSnapshotManifest> : null;
-        const unchanged = expectedRevision
-          ? current?.activeRevision === expectedRevision && manifestVersion(current ?? {}) === expectedVersion
-          : current === null;
-        if (!unchanged) {
-          throw new Error("This household changed on another device. Reload before saving your edit.");
-        }
-        applyWrites(transaction);
-      });
-    };
-    const publishFullSnapshot = async () => {
-      const supersededRevision = this.activeRevision;
-      const revision = makeRevision();
-      const collectionFor = (name: string) => snapshotCollection(this.db, this.householdId, revision, name);
-      const jobs: BatchJob[] = [
-        (batch) => batch.set(snapshotRef(this.db, this.householdId, revision), cleanForFirestore(cloud.settings)),
-        ...appendOrderedCollectionJobs(collectionFor("transactions"), cloud.transactions, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("sharedContributions"), cloud.sharedContributions, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("accounts"), cloud.accounts, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("fixedCosts"), cloud.fixedCosts, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("assetHoldings"), cloud.assetHoldings, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("incomeReceipts"), cloud.incomeReceipts, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("efficiencyPlans"), cloud.efficiencyPlans, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("members"), cloud.members, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("customCategories"), cloud.customCategories, (item) => item.id),
-        ...appendOrderedCollectionJobs(collectionFor("counterparties"), cloud.counterparties, (item) => item.id),
-        ...appendKeyedCollectionJobs(collectionFor("merchantRules"), cloud.merchantRules, (item) => safeDocId("rule", item.key)),
-        ...appendKeyedCollectionJobs(collectionFor("csvPresets"), cloud.csvPresets, (item) => safeDocId("csv", item.signature)),
-      ];
-      await commitJobs(this.db, jobs);
-      await commitJobs(
-        this.db,
-        appendOrderedCollectionJobs(collectionFor("settlements"), cloud.settlements, (item) => item.id),
-        SETTLEMENT_BATCH_LIMIT,
-      );
-      const manifest = createCloudSnapshotManifest(revision, makeRevision(), this.uid, now);
-      await commitAgainstLoadedManifest((transaction) => {
-        transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(manifest));
-      });
-      this.activeRevision = revision;
-      this.loadedManifestVersion = manifest.versionToken;
-      // Best-effort GC of obsolete/abandoned revisions. Awaited so it is
-      // deterministic, but never allowed to fail the save.
-      await this.pruneStaleRevisions(new Set([revision, supersededRevision].filter(Boolean)))
-        .catch((error) => reportDiagnostic("snapshot-cleanup", error));
-    };
-
-    if (!this.activeRevision) {
-      await publishFullSnapshot();
+    const { confirmed } = this;
+    if (!this.activeRevision || !confirmed) {
+      await this.publishFullSnapshot(cloud, now);
       return;
     }
 
-    const collectionFor = (name: string) => snapshotCollection(this.db, this.householdId, this.activeRevision, name);
-    const groups = await Promise.all([
-      replaceOrderedCollectionJobs(collectionFor("transactions"), cloud.transactions, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("sharedContributions"), cloud.sharedContributions, (item) => item.id),
-      appendOnlyCollectionJobs(collectionFor("settlements"), cloud.settlements, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("accounts"), cloud.accounts, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("fixedCosts"), cloud.fixedCosts, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("assetHoldings"), cloud.assetHoldings, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("incomeReceipts"), cloud.incomeReceipts, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("efficiencyPlans"), cloud.efficiencyPlans, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("members"), cloud.members, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("customCategories"), cloud.customCategories, (item) => item.id),
-      replaceOrderedCollectionJobs(collectionFor("counterparties"), cloud.counterparties, (item) => item.id),
-      replaceKeyedCollectionJobs(collectionFor("merchantRules"), cloud.merchantRules, (item) => safeDocId("rule", item.key)),
-      replaceKeyedCollectionJobs(collectionFor("csvPresets"), cloud.csvPresets, (item) => safeDocId("csv", item.signature)),
-    ]);
-    const jobs = groups.flat();
-    if (jobs.length + 2 > BATCH_LIMIT) {
-      await publishFullSnapshot();
+    const docs = householdDocs(cloud, confirmed.docs);
+    const changed = changedDocs(confirmed.docs, docs);
+    if (changed.length + 2 > BATCH_LIMIT) {
+      await this.publishFullSnapshot(cloud, now);
       return;
     }
 
-    const manifest = createCloudSnapshotManifest(this.activeRevision, makeRevision(), this.uid, now);
-    await commitAgainstLoadedManifest((transaction) => {
-      for (const job of jobs) job(transaction as unknown as WriteBatch);
-      transaction.set(snapshotRef(this.db, this.householdId, this.activeRevision), cleanForFirestore(cloud.settings));
+    const root = snapshotRef(this.db, this.householdId, this.activeRevision);
+    const settings = cleanForFirestore(cloud.settings) as CloudSettings;
+    const manifest = this.nextManifest(changed.map(({ name, id }) => `${name}/${id}`), now);
+    await this.commitAgainstLoadedManifest((transaction) => {
+      for (const { name, id, next } of changed) {
+        const ref = doc(root, name, id);
+        if (next) transaction.set(ref, next);
+        else transaction.delete(ref);
+      }
+      transaction.set(root, settings);
       transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(manifest));
     });
     this.loadedManifestVersion = manifest.versionToken;
+    this.confirmed = { settings, docs, changes: manifest.changes ?? [] };
+  }
+
+  /** The manifest for one more save on the active revision, naming the documents it touched. */
+  private nextManifest(docs: string[], now?: string): CloudSnapshotManifest {
+    const manifest = createCloudSnapshotManifest(this.activeRevision, makeRevision(), this.uid, now);
+    const change: CloudChange = { from: this.loadedManifestVersion, to: manifest.versionToken, docs };
+    return { ...manifest, changes: appendChange(this.confirmed?.changes ?? [], change) };
+  }
+
+  private async publishFullSnapshot(cloud: CloudCollections, now: string): Promise<void> {
+    const supersededRevision = this.activeRevision;
+    const revision = makeRevision();
+    const settings = cleanForFirestore(cloud.settings) as CloudSettings;
+    const docs = householdDocs(cloud);
+    const jobsFor = (names: readonly DataCollection[]) => names.flatMap((name) => [...docs[name]].map(
+      ([id, data]): BatchJob => (batch) => batch.set(doc(snapshotCollection(this.db, this.householdId, revision, name), id), data),
+    ));
+    await commitJobs(this.db, [
+      (batch) => batch.set(snapshotRef(this.db, this.householdId, revision), settings),
+      ...jobsFor(SNAPSHOT_DATA_COLLECTIONS.filter((name) => name !== "settlements")),
+    ]);
+    await commitJobs(this.db, jobsFor(["settlements"]), SETTLEMENT_BATCH_LIMIT);
+    const manifest = createCloudSnapshotManifest(revision, makeRevision(), this.uid, now);
+    await this.commitAgainstLoadedManifest((transaction) => {
+      transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(manifest));
+    });
+    this.activeRevision = revision;
+    this.loadedManifestVersion = manifest.versionToken;
+    this.confirmed = { settings, docs, changes: [] };
+    // Best-effort GC of obsolete/abandoned revisions. Awaited so it is
+    // deterministic, but never allowed to fail the save.
+    await this.pruneStaleRevisions(new Set([revision, supersededRevision].filter(Boolean)))
+      .catch((error) => reportDiagnostic("snapshot-cleanup", error));
   }
 
   /** Append one settlement without rewriting transactions or any existing settlement. */
-  async appendSettlement(record: Settlement): Promise<void> {
+  appendSettlement(record: Settlement): Promise<void> {
+    return this.inTurn(() => this.appendSettlementNow(record));
+  }
+
+  private async appendSettlementNow(record: Settlement): Promise<void> {
     if (record.householdId !== this.householdId || record.settledByUid !== this.uid) {
       throw new Error("That settlement does not belong to the active household user.");
     }
@@ -675,29 +706,26 @@ export class FirestoreHouseholdRepository implements DataRepository {
       ...record,
       [ORDER_FIELD]: Number.isFinite(Date.parse(record.settledAt)) ? Date.parse(record.settledAt) : Date.now(),
     });
-    if (!this.activeRevision) {
+    const { confirmed } = this;
+    if (!this.activeRevision || !confirmed) {
       await setDoc(doc(householdCollection(this.db, this.householdId, "settlements"), record.id), next);
       return;
     }
 
-    const expectedRevision = this.activeRevision;
-    const expectedVersion = this.loadedManifestVersion;
-    const nextManifest = createCloudSnapshotManifest(expectedRevision, makeRevision(), this.uid);
-    await runTransaction(this.db, async (transaction) => {
-      const currentSnapshot = await transaction.get(snapshotManifestRef(this.db, this.householdId));
-      const current = currentSnapshot.exists() ? currentSnapshot.data() as Partial<CloudSnapshotManifest> : null;
-      if (!current
-        || current.activeRevision !== expectedRevision
-        || manifestVersion(current) !== expectedVersion) {
-        throw new Error("This household changed on another device. Reload before saving the settlement.");
-      }
+    const manifest = this.nextManifest([`settlements/${record.id}`]);
+    await this.commitAgainstLoadedManifest((transaction) => {
       transaction.set(
-        doc(snapshotCollection(this.db, this.householdId, expectedRevision, "settlements"), record.id),
+        doc(snapshotCollection(this.db, this.householdId, this.activeRevision, "settlements"), record.id),
         next,
       );
-      transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(nextManifest));
-    });
-    this.loadedManifestVersion = nextManifest.versionToken;
+      transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(manifest));
+    }, "This household changed on another device. Reload before saving the settlement.");
+    this.loadedManifestVersion = manifest.versionToken;
+    this.confirmed = {
+      settings: confirmed.settings,
+      docs: { ...confirmed.docs, settlements: new Map(confirmed.docs.settlements).set(record.id, next) },
+      changes: manifest.changes ?? [],
+    };
   }
 
   /** Delete every obsolete revision root and its subcollections, keeping `keep`. */
@@ -738,14 +766,16 @@ export class FirestoreHouseholdRepository implements DataRepository {
       snapshotManifestRef(this.db, this.householdId),
       (snapshot) => {
         if (!snapshot.exists()) return;
-        const matchesLoadedData = manifestVersion(snapshot.data()) === this.loadedManifestVersion;
-        if (firstSnapshot && options.skipInitial && matchesLoadedData) {
-          firstSnapshot = false;
-          return;
-        }
+        const manifest = snapshot.data() as Partial<CloudSnapshotManifest>;
+        const wanted = firstSnapshot && !options.skipInitial;
         firstSnapshot = false;
-        this.load()
-          .then((data) => active && onData(data))
+        // Waiting for a turn lets our own save finish first, so its echo is
+        // recognised here instead of reloading what we just wrote.
+        this.inTurn(async () => {
+          if (!active || (!wanted && manifestVersion(manifest) === this.loadedManifestVersion)) return null;
+          return await this.catchUp(manifest) ?? this.loadCurrent();
+        })
+          .then((data) => active && data && onData(data))
           .catch((error) => active && onError((error as Error).message));
       },
       (error) => active && onError(error.message),
