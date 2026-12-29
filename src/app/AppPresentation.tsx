@@ -645,7 +645,6 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
           <header className="view-control-row">
             <div className="view-control-primary">
               <MonthNavigator
-                compact
                 value={currentMonth}
                 months={navigationMonths}
                 todayMonth={todayMonth}

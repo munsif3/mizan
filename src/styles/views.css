@@ -76,26 +76,18 @@
 
 .view-control-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 0 12px;
   padding-bottom: 16px;
 }
 
-.view-control-primary { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.view-control-primary { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-width: 0; }
 
-.household-controls { display: flex; flex: none; align-items: center; gap: 4px; }
+.household-controls { display: flex; flex: none; align-items: center; gap: 4px; margin-left: auto; }
 
 .view-theme-control { display: contents; }
-
-.month-nav.compact .month-trigger {
-  justify-content: flex-start;
-  padding: 0;
-  font-size: min(20px, 9vw / var(--ql-text-scale));
-  font-weight: 600;
-  letter-spacing: -.01em;
-  text-align: left;
-}
 
 .balance-confidence-chip {
   display: inline-flex;
@@ -928,7 +920,8 @@
   font-size: 14px;
 }
 
-.month-nav { display: inline-flex; align-items: center; min-width: 0; }
+/* The first arrow's own padding hangs outside, so its point lines up with the page. */
+.month-nav { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 0; margin-left: -12px; }
 
 .month-nav button { padding: 0; background: transparent; color: var(--ql-text); }
 
@@ -1297,7 +1290,7 @@ button.link-button:hover { background: transparent; text-decoration: underline; 
 
 .page-actions { display: flex; align-items: center; gap: 8px; }
 
-.month-picker { position: relative; min-width: 0; }
+.month-picker { min-width: 0; }
 
 .month-nav .month-trigger {
   display: flex;
@@ -1309,14 +1302,20 @@ button.link-button:hover { background: transparent; text-decoration: underline; 
   border: 0;
   background: transparent;
   color: var(--ql-text);
+  font-size: min(20px, 9vw / var(--ql-text-scale));
+  font-weight: 600;
+  letter-spacing: -.01em;
 }
+
+/* Wide enough for the longest month, so the next arrow stays under the finger. */
+.month-trigger span { min-width: 4.7em; }
 
 .month-trigger svg { flex: none; color: var(--ql-muted); }
 
 .month-popover {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  left: 12px;
   z-index: 50;
   width: min(320px, calc(100vw - 32px));
   padding: 12px;
@@ -2848,6 +2847,10 @@ td small { display: block; margin-top: 4px; color: var(--ql-muted); }
   .books-open .app-rail { display: none; }
 
   .view-control-row { padding-bottom: 8px; }
+
+  .month-nav .month-trigger { font-size: min(18px, 9vw / var(--ql-text-scale)); }
+
+  .month-trigger svg { display: none; }
 
   .workspace { padding: 8px 16px 24px; }
 

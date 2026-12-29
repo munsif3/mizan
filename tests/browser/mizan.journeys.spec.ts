@@ -767,6 +767,46 @@ test("fills last month from bank texts when the household starts with no account
   }
 });
 
+test("steps from month to month without opening the picker", async ({ page }, testInfo) => {
+  await setupSoloHousehold(page, testInfo);
+  const month = page.locator(".month-trigger");
+  const previous = page.getByRole("button", { name: "Previous month" });
+  const next = page.getByRole("button", { name: "Next month" });
+  const label = (back: number) => {
+    const day = new Date(`${todayIso().slice(0, 7)}-15T00:00:00Z`);
+    day.setUTCMonth(day.getUTCMonth() - back);
+    return `${day.toLocaleString("en", { month: "short", timeZone: "UTC" })} ${day.getUTCFullYear()}`;
+  };
+
+  await expect(month).toHaveText(label(0));
+  await expect(next).toBeDisabled();
+  const arrow = (await next.boundingBox())!;
+  for (let back = 1; back <= 3; back += 1) {
+    await activate(previous);
+    await expect(month).toHaveText(label(back));
+    expect((await next.boundingBox())!.x, `the arrow moved at ${label(back)}`).toBeCloseTo(arrow.x, 0);
+  }
+  await activate(next);
+  await expect(month).toHaveText(label(2));
+  await page.screenshot({ path: testInfo.outputPath("month-arrows.png") });
+
+  const problems: string[] = [];
+  for (const width of [320, 360, 384, 820, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    const [first, last] = [await previous.boundingBox(), await page.getByRole("button", { name: "Settings", exact: true }).boundingBox()];
+    if (width >= 360) expect(Math.abs(first!.y - last!.y), `one row at ${width}px`).toBeLessThan(6);
+    await activate(month);
+    const picker = (await page.getByRole("dialog", { name: "Choose month" }).boundingBox())!;
+    expect(picker.x, `picker at ${width}px`).toBeGreaterThanOrEqual(0);
+    expect(picker.x + picker.width, `picker at ${width}px`).toBeLessThanOrEqual(width);
+    await page.keyboard.press("Escape");
+    for (const scale of [1, 1.3, 2]) {
+      for (const problem of await overflowAt(page, scale)) problems.push(`${width}px, text x${scale}: ${problem}`);
+    }
+  }
+  expect(problems).toEqual([]);
+});
+
 test("counts the transfers to check and lets each answer be taken back", async ({ page }, testInfo) => {
   await setupSoloHousehold(page, testInfo);
   await addAccounts(page, [{ label: "Everyday Checking" }, { label: "Savings" }]);
