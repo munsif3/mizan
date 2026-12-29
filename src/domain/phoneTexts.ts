@@ -1,7 +1,7 @@
 import { addDays } from "./dates";
 import { originalFxAmount } from "./fx";
 import { accountActiveOn } from "./memberLifecycle";
-import { defaultKind, type Account, type Transaction } from "./types";
+import { defaultKind, type Account, type Member, type Transaction } from "./types";
 
 /**
  * What the Android app found in the bank messages on this phone. It is evidence,
@@ -51,7 +51,7 @@ export interface PhoneGap extends PhoneAccountKey {
   answer: "known" | "unknown" | null;
 }
 
-interface PhoneAccount extends PhoneAccountKey {
+export interface PhoneAccount extends PhoneAccountKey {
   currency: string;
   lastTextAt: number;
   /** Null when this bank's texts carry no balance, so nothing can be checked. */
@@ -112,6 +112,15 @@ export function phoneAccountName(key: PhoneAccountKey): string {
 /** The account text a phone row carries, and the match pattern that links it. */
 export function phoneAccountText(key: PhoneAccountKey): string {
   return `${key.bank} ${key.type} ${key.ending}`.replace(/[^A-Za-z0-9 ]/g, "").toUpperCase().trim();
+}
+
+/** A household account made from what the texts already say; whose it is stays a question unless one person lives here. */
+export function accountFromTexts(id: string, key: PhoneAccount, members: readonly Member[]): Account {
+  const solo = members.length === 1 ? members[0] : undefined;
+  return {
+    id, label: phoneAccountName(key), currency: key.currency, owner: solo?.id ?? "unassigned",
+    beneficiaryDefault: solo ? "owner" : "review", match: [phoneAccountText(key)],
+  };
 }
 
 const BANK_WORDS: Record<string, string[]> = {

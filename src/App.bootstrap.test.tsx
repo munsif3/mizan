@@ -22,6 +22,8 @@ const bootstrap = vi.hoisted(() => ({
   repositorySubscribe: vi.fn(),
   present: vi.fn(),
   parse: vi.fn(),
+  deviceCheckRefused: vi.fn(),
+  reloadPage: vi.fn(),
 }));
 
 vi.mock("./auth/authStore", async () => {
@@ -34,8 +36,11 @@ vi.mock("./firebase/client", async () => {
   return {
     ...actual,
     getFirebaseServices: () => ({ app: {}, auth: {}, db: {} }),
+    deviceCheckRefused: bootstrap.deviceCheckRefused,
   };
 });
+
+vi.mock("./platform/reload", () => ({ reloadPage: bootstrap.reloadPage }));
 
 vi.mock("./household/firestoreRepository", async () => {
   const actual = await vi.importActual<typeof import("./household/firestoreRepository")>("./household/firestoreRepository");
@@ -148,6 +153,7 @@ describe("signed-in startup bootstrap", () => {
     window.history.replaceState(null, "", "/");
     localStorage.clear();
     bootstrap.authState = signedIn;
+    bootstrap.deviceCheckRefused.mockResolvedValue(false);
     bootstrap.saveUserProfile.mockResolvedValue(undefined);
     bootstrap.repositorySave.mockResolvedValue(undefined);
     bootstrap.repositorySubscribe.mockReturnValue(() => undefined);
@@ -270,6 +276,45 @@ describe("signed-in startup bootstrap", () => {
     await act(async () => button(container, "Retry household load").click());
     await vi.waitFor(() => expect(button(container, "Balance").getAttribute("aria-current")).toBe("page"));
     expect(bootstrap.loadUserProfile).toHaveBeenCalledTimes(2);
+  });
+
+  it("reloads, rather than asking again in vain, when the security check refused the device", async () => {
+    bootstrap.deviceCheckRefused.mockResolvedValue(true);
+    bootstrap.loadUserProfile.mockRejectedValue(new Error("Missing or insufficient permissions."));
+    bootstrap.loadUserHouseholds.mockResolvedValue([]);
+
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(container.textContent).toContain("The security check did not accept this device."));
+    expect(container.textContent).not.toContain("Missing or insufficient permissions.");
+
+    await act(async () => button(container, "Reload Mizan").click());
+    expect(bootstrap.reloadPage).toHaveBeenCalledTimes(1);
+    expect(bootstrap.loadUserProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it("still names a refusal by the household itself and retries it in place", async () => {
+    bootstrap.loadUserProfile.mockRejectedValue(new Error("Missing or insufficient permissions."));
+    bootstrap.loadUserHouseholds.mockResolvedValue([]);
+
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(container.textContent).toContain("Firestore blocked the household request."));
+    await act(async () => button(container, "Retry household load").click());
+    expect(bootstrap.loadUserProfile).toHaveBeenCalledTimes(2);
+    expect(bootstrap.reloadPage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the household on screen and says so when the device is refused while Mizan is open", async () => {
+    await renderHousehold(householdData());
+    bootstrap.deviceCheckRefused.mockResolvedValue(true);
+    const onError = bootstrap.repositorySubscribe.mock.lastCall![1] as (message: string) => void;
+
+    await act(async () => onError("Missing or insufficient permissions."));
+
+    expect(container.textContent).toContain("so new changes are not being saved.");
+    expect(container.textContent).not.toContain("access to this household was removed");
+    expect(button(container, "Balance").getAttribute("aria-current")).toBe("page");
+    await act(async () => button(container, "Reload Mizan").click());
+    expect(bootstrap.reloadPage).toHaveBeenCalledTimes(1);
   });
 
   it("preserves an older saved month until authoritative household data extends the range", async () => {

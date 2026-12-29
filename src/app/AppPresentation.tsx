@@ -53,7 +53,7 @@ import type { Cash } from "./useCash";
 import type { Phone } from "./usePhone";
 import type { CashModalProps } from "../ui/CashModal";
 import type { CashTask } from "../ui/CashCard";
-import type { TextFill } from "../domain/phoneTexts";
+import type { PhoneAccount, TextFill } from "../domain/phoneTexts";
 import { handlePhoneBack } from "../platform/phone";
 import type { HouseholdSession, View } from "./useHouseholdSession";
 import { EMPTY_LEDGER_FILTERS } from "./useHouseholdSession";
@@ -148,6 +148,7 @@ interface PresentationActions {
   budget: {
     updateAccounts: (accounts: Account[]) => void;
     linkPhoneAccount: (accountId: string, pattern: string) => void;
+    addPhoneAccount: (key: PhoneAccount) => void;
     updateFixedCosts: (fixedCosts: FixedCost[]) => void;
     updateAssetHoldings: (holdings: AssetHolding[]) => void;
     deleteRules: (merchants: string[]) => void;
@@ -338,7 +339,7 @@ function SettingsOverlays({ model }: { model: AppPresentationModel }) {
 function HouseholdGate({ model }: { model: AppPresentationModel }) {
   const {
     legacyPresent, notice, availableHouseholds, syncStatus, bootstrapPhase, bootstrapError,
-    retryBootstrap, setHouseholdDialog, switchHousehold, handleSignOut,
+    deviceRefused, reloadPage, retryBootstrap, setHouseholdDialog, switchHousehold, handleSignOut,
   } = model.session;
   const loadingProfile = bootstrapPhase === "idle" || bootstrapPhase === "loading-profile";
   const loadingHousehold = bootstrapPhase === "loading-household";
@@ -367,8 +368,12 @@ function HouseholdGate({ model }: { model: AppPresentationModel }) {
           )}
           {failedBootstrap && bootstrapError && (
             <div className="notice bootstrap-error" role="alert">
-              <strong>{permissionFailure ? "Firestore blocked the household request." : "The cloud request was interrupted."}</strong>
-              <span>{bootstrapError}</span>
+              <strong>
+                {deviceRefused
+                  ? "The security check did not accept this device."
+                  : permissionFailure ? "Firestore blocked the household request." : "The cloud request was interrupted."}
+              </strong>
+              <span>{deviceRefused ? "This can happen now and then. Reload Mizan to run the check again." : bootstrapError}</span>
             </div>
           )}
           {notice && !failedBootstrap && <div className="notice" role="status" aria-live="polite">{notice}</div>}
@@ -385,7 +390,9 @@ function HouseholdGate({ model }: { model: AppPresentationModel }) {
             </strong>
             <p className="muted">
               {failedBootstrap
-                ? "Retry the secure cloud connection or choose another household."
+                ? deviceRefused
+                  ? "Nothing is wrong with your account or your household."
+                  : "Retry the secure cloud connection or choose another household."
                 : "Raw statement files and passwords stay on this device while imports are processed."}
             </p>
           </div>
@@ -402,7 +409,9 @@ function HouseholdGate({ model }: { model: AppPresentationModel }) {
           )}
           {failedBootstrap && (
             <div className="bootstrap-actions">
-              <Button variant="primary" onClick={retryBootstrap}>Retry household load</Button>
+              {deviceRefused
+                ? <Button variant="primary" onClick={reloadPage}>Reload Mizan</Button>
+                : <Button variant="primary" onClick={retryBootstrap}>Retry household load</Button>}
               <div className="bootstrap-secondary-actions">
                 <Button variant="secondary" onClick={() => setHouseholdDialog("create")}>Create new</Button>
                 <Button variant="secondary" onClick={() => setHouseholdDialog("join")}>Join another</Button>
@@ -454,7 +463,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
   const [closingMonth, setClosingMonth] = useState("");
   const {
     data, view, setView, setMonth, privacy, setPrivacy, theme, setTheme, ledgerFilters, setLedgerFilters,
-    notice, householdMeta, syncStatus, auth, monthlyCloses, saveMonthlyClose, setMonthlyCloses,
+    notice, householdMeta, syncStatus, auth, monthlyCloses, saveMonthlyClose, setMonthlyCloses, deviceRefused, reloadPage,
   } = model.session;
   const {
     today, todayMonth, navigationMonths, currentMonth, summary, completedMonthSummaries, efficiency, queue, history, coverageRows, selectedMonthCompleteness, transferCandidates,
@@ -705,6 +714,12 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
             />
           )}
 
+        {deviceRefused && (
+          <Alert tone="danger" live className="workspace-alert">
+            The security check did not accept this device, so new changes are not being saved.{" "}
+            <button type="button" className="link-button" onClick={reloadPage}>Reload Mizan</button>
+          </Alert>
+        )}
         {notice && (
           <Alert tone={/failed|could not|error/i.test(notice) ? "danger" : "success"} live className="workspace-alert">
             {notice}
@@ -964,6 +979,7 @@ function WorkspaceModals({ model }: { model: AppPresentationModel }) {
           currencyMoney={model.derived.exactMoney}
           hidden={privacy}
           onLink={model.actions.budget.linkPhoneAccount}
+          onAdd={model.actions.budget.addPhoneAccount}
           onClose={() => setModal(null)}
         />
       )}

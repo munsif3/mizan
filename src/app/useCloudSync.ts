@@ -25,7 +25,12 @@ interface CloudSyncOptions {
   setSyncStatus: (state: SyncState) => void;
   /** Tear down the active household when the subscription reports lost access. */
   onAccessRemoved: () => void;
+  /** Resolves true when App Check, not the household's rules, is behind a refusal. */
+  checkDevice: () => Promise<boolean>;
 }
+
+/** Firestore words a lost membership and a refused security check the same way. */
+const REFUSED = /permission|insufficient|access/i;
 
 /**
  * Owns everything that reconciles the in-memory {@link AppData} with the cloud:
@@ -40,6 +45,7 @@ export function useCloudSync({
   clearUndo,
   setSyncStatus,
   onAccessRemoved,
+  checkDevice,
 }: CloudSyncOptions) {
   const skipNextSave = useRef(false);
   const saveTimer = useRef<number | null>(null);
@@ -98,6 +104,7 @@ export function useCloudSync({
               // Keep the original conflict message if recovery also fails.
             }
           }
+          if (REFUSED.test(message)) void checkDevice();
           if (version === saveVersion.current) setSyncStatus(sync.error(`Save failed: ${message}`));
         });
     }, 250);
@@ -106,7 +113,7 @@ export function useCloudSync({
       window.clearTimeout(timer);
       if (saveTimer.current === timer) saveTimer.current = null;
     };
-  }, [clearUndo, data, repository]);
+  }, [checkDevice, clearUndo, data, repository]);
 
   useEffect(() => {
     if (!repository?.subscribe) return undefined;
@@ -123,16 +130,23 @@ export function useCloudSync({
         setSyncStatus(sync.synced("Synced to Firestore"));
       },
       (message) => {
-        if (/permission|insufficient|access/i.test(message)) {
-          onAccessRemoved();
-          setSyncStatus(sync.error("Household access removed"));
+        if (REFUSED.test(message)) {
+          void checkDevice().then((deviceRefused) => {
+            if (repositoryRef.current !== repository) return;
+            if (deviceRefused) {
+              setSyncStatus(sync.error("The security check refused this device"));
+              return;
+            }
+            onAccessRemoved();
+            setSyncStatus(sync.error("Household access removed"));
+          });
           return;
         }
         setSyncStatus(sync.error(`Sync failed: ${message}`));
       },
       { skipInitial: true },
     );
-  }, [clearUndo, onAccessRemoved, repository, setData, setSyncStatus]);
+  }, [checkDevice, clearUndo, onAccessRemoved, repository, setData, setSyncStatus]);
 
   const resolveConflict = useCallback((choice: ConflictResolution) => {
     const current = conflictRef.current;

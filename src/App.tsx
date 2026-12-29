@@ -49,7 +49,7 @@ import {
 } from "./domain/cashPockets";
 import { changeBetween, undoLedgerChange, type LedgerChange } from "./domain/ledgerChange";
 import { directionForKind } from "./domain/movements";
-import { withoutTextTwins, type TextFill } from "./domain/phoneTexts";
+import { accountFromTexts, withoutTextTwins, type PhoneAccount, type TextFill } from "./domain/phoneTexts";
 import { applyRules } from "./domain/rules";
 import {
   applyConfirmedPeriods,
@@ -566,6 +566,10 @@ export default function App() {
       account.id === accountId && !account.match.includes(pattern) ? { ...account, match: [...account.match, pattern] } : account));
   }
 
+  function addPhoneAccount(key: PhoneAccount) {
+    updateAccounts([...data.accounts, accountFromTexts(uid("acc"), key, data.settings.members)]);
+  }
+
   function confirmImportedAccountCoverage(
     confirmations: AccountCoverageConfirmation[],
     source: "statement" | "manual" = "statement",
@@ -983,6 +987,7 @@ export default function App() {
       budget: {
         updateAccounts,
         linkPhoneAccount,
+        addPhoneAccount,
         updateFixedCosts,
         updateAssetHoldings,
         deleteRules,

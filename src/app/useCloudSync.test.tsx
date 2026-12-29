@@ -37,7 +37,14 @@ function fakeRepository(overrides: Partial<DataRepository>, hooks?: SubscribeHoo
 let api: SyncApi;
 let setData: (data: AppData) => void;
 let accessRemoved: number;
+let deviceRefused: boolean;
+let deviceChecks: number;
 let syncStates: SyncState[];
+
+const checkDevice = async () => {
+  deviceChecks += 1;
+  return deviceRefused;
+};
 
 function Harness({ repository }: { repository: DataRepository | null }) {
   const [data, setDataState] = useState<AppData>(() => emptyData());
@@ -49,6 +56,7 @@ function Harness({ repository }: { repository: DataRepository | null }) {
     clearUndo: () => undefined,
     setSyncStatus: (state) => syncStates.push(state),
     onAccessRemoved: () => { accessRemoved += 1; },
+    checkDevice,
   });
   return null;
 }
@@ -64,6 +72,8 @@ describe("useCloudSync", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     accessRemoved = 0;
+    deviceRefused = false;
+    deviceChecks = 0;
     syncStates = [];
   });
 
@@ -214,5 +224,32 @@ describe("useCloudSync", () => {
     await act(async () => hooks.onError?.("Missing or insufficient permissions."));
 
     expect(accessRemoved).toBe(1);
+  });
+
+  it("keeps the household open when the security check, not the household, refused the device", async () => {
+    deviceRefused = true;
+    const hooks: SubscribeHooks = {};
+    await activate(fakeRepository({}, hooks));
+
+    await act(async () => hooks.onError?.("Missing or insufficient permissions."));
+
+    expect(accessRemoved).toBe(0);
+    expect(syncStates.at(-1)).toEqual({ kind: "error", message: "The security check refused this device" });
+  });
+
+  it("asks about the device when a save is refused, but not when the network drops", async () => {
+    const save = vi.fn()
+      .mockRejectedValueOnce(new Error("network unavailable"))
+      .mockRejectedValueOnce(new Error("Missing or insufficient permissions."));
+    await activate(fakeRepository({ save }));
+
+    await act(async () => setData(dataWith("first")));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(deviceChecks).toBe(0);
+
+    await act(async () => setData(dataWith("second")));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(deviceChecks).toBe(1);
+    expect(accessRemoved).toBe(0);
   });
 });

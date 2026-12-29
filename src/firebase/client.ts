@@ -1,5 +1,6 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
+  getToken,
   initializeAppCheck,
   ReCaptchaEnterpriseProvider,
   type AppCheck,
@@ -105,6 +106,17 @@ function connectToEmulators(auth: Auth, db: Firestore): void {
   });
   connectFirestoreEmulator(db, EMULATOR_HOST, firestorePort);
   exposeEmulatorSignIn(auth);
+}
+
+/**
+ * True when App Check turned this page away, rather than the household's own rules.
+ *
+ * Firestore reports both as missing permission. After one refusal the library stops asking for a day, but only
+ * in memory, so reloading the page is what runs the check again.
+ */
+export async function deviceCheckRefused(services: FirebaseServices | null): Promise<boolean> {
+  if (!services?.appCheck) return false;
+  return getToken(services.appCheck).then(() => false, () => true);
 }
 
 export function getFirebaseServices(): FirebaseServices | null {

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  accountFromTexts,
   linkPhoneAccounts,
   neverCharged,
   phoneAccountId,
@@ -81,6 +82,22 @@ describe("linkPhoneAccounts", () => {
     expect(links.get("DFCC|account|4444")?.id).toBe("dfcc");
     expect(links.get("People's|account|5555")?.id).toBe("peoples");
     expect(links.size).toBe(3);
+  });
+
+  it("matches every account made from the texts to exactly the texts it came from", () => {
+    const report = readPhoneReport(shared)!;
+    const keys = report.accounts.filter((item) => item.ending);
+    const made = keys.map((item, index) => accountFromTexts(`acc${index}`, item, []));
+    const links = linkPhoneAccounts(keys, made, "2026-12-28");
+    expect(keys.map((item) => links.get(phoneAccountId(item))?.id)).toEqual(made.map((item) => item.id));
+    expect(made[0]).toMatchObject({ label: "NTB card ending 1111", owner: "unassigned", beneficiaryDefault: "review" });
+  });
+
+  it("gives the account an owner only when one person lives here", () => {
+    const [key] = readPhoneReport(shared)!.accounts;
+    const ana = { id: "ana", name: "Ana", color: "#123456", portions: [] };
+    expect(accountFromTexts("acc", key!, [ana])).toMatchObject({ owner: "ana", beneficiaryDefault: "owner" });
+    expect(accountFromTexts("acc", key!, [ana, { ...ana, id: "ben", name: "Ben" }]).owner).toBe("unassigned");
   });
 
   it("leaves two accounts with the same ending for the person to decide", () => {

@@ -101,11 +101,15 @@ describe("phone cards", () => {
 describe("PhoneModal", () => {
   it("lists what is waiting and links an account it could not place", async () => {
     const onLink = vi.fn();
+    const onAdd = vi.fn();
     const value = phone({ reading: reading({ links: new Map() }) });
-    await display(<PhoneModal phone={value} accounts={[{ id: "s", label: "Savings" } as Account]} money={money} currencyMoney={(amount, currency) => `${currency} ${amount}`} hidden={false} onLink={onLink} onClose={vi.fn()} />);
+    await display(<PhoneModal phone={value} accounts={[{ id: "s", label: "Savings" } as Account]} money={money} currencyMoney={(amount, currency) => `${currency} ${amount}`} hidden={false} onLink={onLink} onAdd={onAdd} onClose={vi.fn()} />);
     expect(text()).toContain("EXAMPLE PHARMACY");
     await type("Which account is NTB account ending 2222?", "s");
     expect(onLink).toHaveBeenCalledWith("s", "NTB ACCOUNT 2222");
+    await type("Which account is NTB account ending 2222?", "new");
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ ...key, currency: "LKR" }));
+    expect(onLink).toHaveBeenCalledTimes(1);
     await type("Ask me about movements from", "50000");
     expect(value.setAlertFrom).toHaveBeenCalledWith(5_000_000);
   });

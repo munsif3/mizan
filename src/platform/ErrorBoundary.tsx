@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { reportDiagnostic } from "./diagnostics";
+import { reloadPage } from "./reload";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -28,10 +29,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     // The component stack points at the failing subtree without exposing data.
     if (import.meta.env.DEV && info.componentStack) console.error(info.componentStack);
   }
-
-  private handleReload = (): void => {
-    window.location.reload();
-  };
 
   render(): ReactNode {
     if (!this.state.hasError) return this.props.children;
@@ -62,7 +59,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         </div>
         <button
           type="button"
-          onClick={this.handleReload}
+          onClick={reloadPage}
           style={{
             minHeight: "44px",
             padding: "0 var(--ql-space-6)",

@@ -706,6 +706,67 @@ test("adds, edits, and deletes a transaction with reload-stable Balance and Tren
   await capture(page, testInfo, "after-delete-and-reload");
 });
 
+/** Stands in for the Android app: one made-up bank account with two texts in the month that just ended. */
+async function pretendPhone(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const now = new Date();
+    const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const day = (value: number) =>
+      `${lastMonth.getFullYear()}-${String(lastMonth.getMonth() + 1).padStart(2, "0")}-${String(value).padStart(2, "0")}`;
+    const key = { bank: "Commercial", type: "account", ending: "5555" };
+    const text = (id: string, date: string, cents: number, place: string) => ({
+      ...key, id, at: now.getTime(), date, cents, currency: "LKR", settledCents: cents, settledCurrency: "LKR",
+      direction: "out", kind: "purchase", place, pairId: null, reversesId: null,
+    });
+    const answers: Record<string, unknown> = {
+      status: { texts: "allowed", alertFromCents: 400_000, openedFromAlert: false },
+      read: {
+        entries: [text("text-1", day(6), 125_050, "EXAMPLE PHARMACY"), text("text-2", day(9), 300_000, "EXAMPLE FUEL")],
+        missing: [],
+        accounts: [{ ...key, currency: "LKR", lastTextAt: now.getTime(), lastBalanceAt: now.getTime(), count: 2 }],
+        banks: [{ bank: "Commercial", lastTextAt: now.getTime(), unreadAt: [] }],
+      },
+    };
+    let listener: (event: { data: string }) => void = () => undefined;
+    Object.assign(globalThis, {
+      MizanPhone: {
+        addEventListener: (_type: string, next: typeof listener) => { listener = next; },
+        postMessage: (message: string) => {
+          const { id, type } = JSON.parse(message) as { id: string; type: string };
+          queueMicrotask(() => listener({ data: JSON.stringify({ id, ok: true, data: answers[type] ?? null }) }));
+        },
+      },
+    });
+  });
+}
+
+test("fills last month from bank texts when the household starts with no accounts", async ({ page }, testInfo) => {
+  await pretendPhone(page);
+  await setupSoloHousehold(page, testInfo);
+
+  await expect(page.locator('[data-phone="month"]')).toContainText("1 account isn't matched to Mizan yet");
+  await activate(page.getByRole("button", { name: "See them", exact: true }));
+  const texts = page.getByRole("dialog", { name: "From your bank texts" });
+  await chooseOption(texts.getByLabel("Which account is Commercial account ending 5555?"), { label: "Add as a new account" });
+  await expect(texts.getByLabel("Which account is Commercial account ending 5555?")).toHaveCount(0);
+  await assertNoSeriousAxeViolations(page);
+  await activate(texts.getByRole("button", { name: "Close From your bank texts" }));
+  await waitForCloudSave(page);
+  await expect(page.locator('[data-phone="month"]')).not.toContainText("matched to Mizan");
+
+  await activate(page.getByRole("button", { name: "Don't have one?", exact: true }));
+  await activate(page.getByRole("button", { name: "Use its bank texts", exact: true }));
+  await expect(page.getByText(/Added 2 rows to Commercial account ending 5555/)).toBeVisible();
+  await waitForCloudSave(page);
+
+  await page.reload();
+  await waitForWorkspace(page);
+  await openView(page, "Ledger");
+  for (const place of ["EXAMPLE PHARMACY", "EXAMPLE FUEL"]) {
+    await expect(page.getByText(place, { exact: true }).filter({ visible: true })).toHaveCount(1);
+  }
+});
+
 test("fits every screen width with the phone's text enlarged", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.startsWith("mobile-light"), "The widths are set here, so one project is enough.");
   await setupSoloHousehold(page, testInfo);

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authErrorMessage, signInWithGoogle, signOutUser, useAuthState } from "../auth/authStore";
 import { clearTransactionHistory } from "../domain/dataCleanup";
 import type { AppData, CategoryKey, MonthlyClose } from "../domain/types";
-import { getFirebaseServices } from "../firebase/client";
+import { deviceCheckRefused, getFirebaseServices } from "../firebase/client";
 import {
   FirestoreHouseholdRepository,
   createFirestoreHousehold,
@@ -25,6 +25,7 @@ import type { HouseholdMeta, UserHouseholdLink } from "../household/types";
 import { clearLegacyLocalData, hasLegacyLocalData, loadLegacyLocalData } from "../storage/legacyBrowserData";
 import type { DataRepository } from "../storage/repository";
 import { useCloudSync } from "./useCloudSync";
+import { reloadPage } from "../platform/reload";
 import { emptyData } from "../storage/schema";
 import { CLEAR_TRANSACTIONS_CONFIRMATION, RESET_CONFIRMATION } from "./destructiveConfirmations";
 import type { BeneficiaryFilter, PayerFilter } from "../ui/TransactionsView";
@@ -103,9 +104,16 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
   const [bootstrapPhase, setBootstrapPhase] = useState<BootstrapPhase>("idle");
   const [bootstrapError, setBootstrapError] = useState("");
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+  const [deviceRefused, setDeviceRefused] = useState(false);
   const [householdDialog, setHouseholdDialog] = useState<"create" | "join" | null>(null);
   const authUid = auth.status === "signed-in" ? auth.user.uid : "";
   const { privacy, setPrivacy, theme, setTheme, ledgerFilters, setLedgerFilters } = useBrowserPreferences(data, bootstrapPhase);
+
+  const checkDevice = useCallback(async () => {
+    const refused = await deviceCheckRefused(services);
+    if (refused) setDeviceRefused(true);
+    return refused;
+  }, [services]);
 
   const onAccessRemoved = useCallback(() => {
     const removedId = householdMeta?.id ?? "";
@@ -128,7 +136,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     saveAuthoritativeSnapshot,
     saveMonthlyClose: writeMonthlyClose,
     saveSettlement: writeSettlement,
-  } = useCloudSync({ repository, data, setData, clearUndo, setSyncStatus, onAccessRemoved });
+  } = useCloudSync({ repository, data, setData, clearUndo, setSyncStatus, onAccessRemoved, checkDevice });
 
   useEffect(() => {
     if (auth.status === "loading") {
@@ -227,6 +235,8 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
       } catch (error) {
         if (cancelled) return;
         const message = (error as Error).message;
+        if (/permission/i.test(message)) await checkDevice();
+        if (cancelled) return;
         setBootstrapError(message);
         setBootstrapPhase("error");
         setSyncStatus(sync.error(`Could not load household: ${message}`));
@@ -235,7 +245,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     return () => {
       cancelled = true;
     };
-  }, [authUid, services, bootstrapAttempt]);
+  }, [authUid, checkDevice, services, bootstrapAttempt]);
 
   useEffect(() => {
     if (auth.status !== "signed-in" || !services || !profileLoaded.current) return undefined;
@@ -554,6 +564,8 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     resolveConflict,
     bootstrapPhase,
     bootstrapError,
+    deviceRefused,
+    reloadPage,
     retryBootstrap: () => setBootstrapAttempt((attempt) => attempt + 1),
     saveAuthoritativeSnapshot,
     clearActiveHouseholdTransactions,

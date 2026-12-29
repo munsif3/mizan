@@ -1,9 +1,11 @@
 import { dayLabel, isoDateOf, monthName } from "../domain/dates";
-import { phoneAccountId, phoneAccountName, phoneAccountText, type PhoneAccountKey } from "../domain/phoneTexts";
+import { phoneAccountId, phoneAccountName, phoneAccountText, type PhoneAccount } from "../domain/phoneTexts";
 import type { Account } from "../domain/types";
 import { gapDates, gapSentence, type PhoneProps } from "./PhoneCard";
 import { Button, MoneyValue, Modal } from "./bits";
 
+/** Not an account id, which always starts with "acc". */
+const NEW = "new";
 const ALERT_CHOICES = [4_000, 10_000, 25_000, 50_000, 100_000];
 
 /** Everything the texts say that the ledger does not, and which account each one belongs to. */
@@ -14,17 +16,19 @@ export function PhoneModal({
   currencyMoney,
   hidden,
   onLink,
+  onAdd,
   onClose,
 }: PhoneProps & {
   accounts: Account[];
   currencyMoney: (value: number, currency: string) => string;
   onLink: (accountId: string, pattern: string) => void;
+  onAdd: (key: PhoneAccount) => void;
   onClose: () => void;
 }) {
   const { reading, status } = phone;
   if (!reading || !status) return null;
   const { now, questions, links, report, month } = reading;
-  const keys = [...new Map<string, PhoneAccountKey & { lastTextAt: number }>(
+  const keys = [...new Map<string, PhoneAccount>(
     report.accounts.filter((account) => account.ending).map((account) => [phoneAccountId(account), account]),
   ).values()];
   const alertFrom = status.alertFromCents / 100;
@@ -85,12 +89,13 @@ export function PhoneModal({
                     <select
                       aria-label={`Which account is ${phoneAccountName(key)}?`}
                       value=""
-                      onChange={(event) => onLink(event.target.value, phoneAccountText(key))}
+                      onChange={(event) => (event.target.value === NEW ? onAdd(key) : onLink(event.target.value, phoneAccountText(key)))}
                     >
                       <option value="" disabled>Which account?</option>
                       {accounts.filter((account) => account.label.trim()).map((account) => (
                         <option key={account.id} value={account.id}>{account.label}</option>
                       ))}
+                      <option value={NEW}>Add as a new account</option>
                     </select>
                   )}
                 </li>
