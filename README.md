@@ -7,8 +7,8 @@ Firestore household before any financial data screen is available.
 ## Why it's different
 
 - **Firestore source of truth.** Financial data is stored in the signed-in household's Firestore
-  collections. Browser storage is used only for non-financial convenience state and one-time legacy
-  migration.
+  collections. A device keeps financial data only if someone turns on its encrypted offline copy.
+  Otherwise browser storage holds non-financial convenience state and one-time legacy migration.
 - **Deterministic.** Categorization is a rules engine you teach once, not a black box. The same input
   always produces the same result.
 - **Multi-member settlement.** Add anyone who shares the budget. Mizan splits shared spending fairly
@@ -21,7 +21,10 @@ Firestore household before any financial data screen is available.
   use a built-in statement parser, or enter transactions by hand.
 - **Household sync.** Sign in with Google to create or join a household so multiple people can share
   the same budget data.
-- **Installable PWA.** Works offline for the app shell and installs to your home screen.
+- **Works without the internet, if you ask it to.** Turn it on per device in Settings -> Sync & backup.
+  Mizan then opens and takes changes offline, and sends them when the cloud answers. When two people edited
+  apart, their changes are combined; Mizan asks only about a record both of them changed.
+- **Installable PWA.** Every screen is stored on the device and installs to your home screen.
 - **One short sitting a month.** Upload the statements, answer a few questions, read one page. Mizan reads
   the period each supported statement prints and marks the account up to date, with one-tap undo. Balance
   leads with the single next step, and says plainly when there is nothing to do.
@@ -186,6 +189,11 @@ Keep at least two owners: if the sole owner becomes unavailable, the client cann
   to an AI or market-comparison service, and estimated or observed reductions never change actual savings figures.
 - Browser storage may keep non-financial convenience state such as the last active household and
   privacy toggle; the user profile stores a cloud counterpart for cross-device continuity.
+- The offline copy is off until someone turns it on for that device. It is encrypted with AES-256-GCM and
+  opens only with the phone's fingerprint or PIN, with Windows Hello or its equivalent, or with four random
+  words Mizan makes. The key is never stored beside it. Mizan locks after ten minutes unused, signing out
+  erases the copy, and a changed copy does not open. It protects a lost or copied device, not one that is
+  already unlocked and running something malicious.
 - Raw statement files and passwords are not uploaded by Mizan.
 - The Android app never uploads, stores or logs the wording of a text message. Answers about unexplained
   movements and the alert threshold stay on that phone and are left out of Android backups.
@@ -196,8 +204,9 @@ Keep at least two owners: if the sole owner becomes unavailable, the client cann
 - During setup/testing, the household owner can use Settings -> Sync & backup -> Reset household
   data. The typed-confirmation reset clears all AppData and returns to onboarding while preserving
   the Firestore household, invite, and Google access.
-- The service worker uses network-first navigation with an offline app-shell fallback and safely
-  caches immutable build assets.
+- The service worker stores every file of a version, so all screens open offline, and keeps the previous
+  version for tabs still using it. Pages are fetched first and fall back to the stored one after four seconds.
+  It never stores financial data.
 
 ## Deploy
 

@@ -22,8 +22,8 @@ android {
         applicationId = "app.mizan.phone"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         buildConfigField("String", "WEB_CLIENT_ID", "\"${household.getProperty("webClientId", "").trim()}\"")
     }
 

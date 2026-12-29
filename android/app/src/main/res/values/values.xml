@@ -11,6 +11,7 @@
     <string name="alert_body">Between %1$s and %2$s. Open Mizan to check.</string>
     <string name="alert_private">Mizan has a question about an account</string>
     <string name="share">Share</string>
+    <string name="unlock_title">Unlock Mizan</string>
 
     <color name="background">#E8ECF1</color>
     <color name="text">#10131B</color>

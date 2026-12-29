@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.provider.Settings
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -31,6 +32,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -270,7 +272,28 @@ class MainActivity : ComponentActivity() {
                 if (open(Intent.createChooser(send, getString(R.string.share)))) reply.ok() else reply.fail("not-shared")
             }
             "signIn" -> signIn(reply)
+            "lockState", "lockSeal", "lockOpen", "lockForget" ->
+                if (Build.VERSION.SDK_INT >= 30) handleLock(type, request, reply)
+                else if (type == "lockState") reply.ok("\"unsupported\"") else reply.fail("unsupported")
             else -> reply.fail("unknown-request")
+        }
+    }
+
+    @RequiresApi(30)
+    private fun handleLock(type: String, request: JSONObject, reply: PageBridge.Reply) {
+        val lock = DeviceLock(this)
+        val sealed = request.optString("sealed")
+        when (type) {
+            "lockState" -> reply.ok(if (lock.ready()) "\"ready\"" else "\"no-screen-lock\"")
+            "lockSeal" -> {
+                val secret = runCatching { Base64.decode(request.optString("secret"), Base64.NO_WRAP) }.getOrNull()
+                if (secret?.size == 32) lock.seal(secret, reply) else reply.fail("not-valid")
+            }
+            "lockOpen" -> lock.open(sealed, reply)
+            "lockForget" -> {
+                lock.forgetSealed(sealed)
+                reply.ok()
+            }
         }
     }
 

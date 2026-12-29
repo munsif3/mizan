@@ -2041,6 +2041,21 @@ input:focus, select:focus { border-color: var(--ql-brand); box-shadow: none; }
 
 .sync-card > div:first-child { flex: 1 1 12em; min-width: 0; }
 
+.offline-words {
+  margin: 0;
+  padding: 18px 14px;
+  border-radius: var(--ql-radius-control);
+  background: var(--ql-sunken);
+  color: var(--ql-text);
+  font-size: 22px;
+  letter-spacing: .02em;
+  text-align: center;
+}
+
+.conflict-list { display: grid; gap: 12px; margin: 12px 0; padding: 0; list-style: none; }
+
+.conflict-list li { display: grid; gap: 4px; padding: 12px 14px; border-radius: var(--ql-radius-control); background: var(--ql-sunken); overflow-wrap: anywhere; }
+
 .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 .sync-main-actions { display: flex; flex-wrap: wrap; margin: 12px 0; gap: 8px; }

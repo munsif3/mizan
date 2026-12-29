@@ -31,7 +31,8 @@ describe("syncState", () => {
     const at = (time: string) => new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" }).format(new Date(time));
     expect(cloudReason("Quota exceeded.", new Date("2026-12-29T11:56:45Z"))).toContain(at("2026-12-30T08:00:00Z"));
     expect(cloudReason("[code=resource-exhausted]", new Date("2026-07-01T07:30:10Z"))).toContain(at("2026-07-02T07:00:00Z"));
-    expect(cloudReason("offline")).toBe("offline");
+    expect(cloudReason("Failed to get document because the client is offline.")).toBe("The cloud is not answering.");
+    expect(cloudReason("Missing or insufficient permissions.")).toBe("Missing or insufficient permissions.");
     expect(isSyncProblem(sync.unsaved("Save failed: offline"))).toBe(true);
   });
 

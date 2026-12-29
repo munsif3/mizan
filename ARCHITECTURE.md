@@ -27,7 +27,7 @@ One deterministic system for a household's financial awareness.
 | 1 | Vite + React + TypeScript (strict), SPA, static build | No server needed — parsing, decryption, and math are all client-side. Static output deploys to any static host. |
 | 2 | Pure domain layer (`src/domain`, `src/import`) with Vitest coverage; UI is a thin shell | Money math, rule matching, dedupe, statement parsing, decryption, and settlement are the parts that must never silently break. They are pure functions with tests. UI components contain no arithmetic. |
 | 3 | WebCrypto instead of a CDN-loaded crypto library | Runtime CDN fetches are non-deterministic and offline-hostile. NTB's scheme (PBKDF2-SHA1, 15k iterations, 128-bit + AES-128-CBC) is natively supported by `crypto.subtle`. Equivalence is proven by a test that encrypts a fixture with crypto-js (dev dependency only) and decrypts it with our WebCrypto code. |
-| 4 | Storage behind a repository seam (`src/storage`) with a versioned schema and migrator | Firestore household collections are the source of truth for all `AppData`. Browser `localStorage` is read only as a one-time legacy migration source and for non-financial convenience state. |
+| 4 | Storage behind a repository seam (`src/storage`) with a versioned schema and migrator | Firestore household collections are the source of truth for all `AppData`. Browser `localStorage` is read only as a one-time legacy migration source and for non-financial convenience state. An opt-in encrypted copy is the one exception (ADR #63). |
 | 5 | Rules engine instead of AI categorization | Deterministic matching: exact merchant match wins, else the *longest* matching substring rule (ties broken alphabetically). Unknown purpose or beneficiary lands in Review; confirming there creates a merchant-wide rule, while a ledger-only mixed-use override is locked to one row. |
 | 6 | No personal figures or identities in source | The app ships empty and generic. On first run, onboarding collects members, currency, and incomes; real figures live only in stored data. Legacy member data migrates in (see schema note). |
 | 7 | Splits stored on the transaction (`txn.split`), not a parallel map | One concept fewer; no orphaned split entries when a transaction is deleted. |
@@ -86,6 +86,9 @@ One deterministic system for a household's financial awareness.
 | 60 | A refused security check is not a lost household | Firestore reports a failed App Check and a removed membership with the same words, so Mizan asks App Check which it was. When the device was refused, the household stays on screen, a red notice says changes are not being saved, and the button reloads the page: after one refusal the library stops asking for a day, but only in memory. Only a refusal by the household itself closes it. |
 | 61 | An edit costs what it changed, not the size of the ledger | Firestore bills every document read and written, and its free tier is a daily allowance. The repository keeps the last confirmed copy in memory and compares a save against that; the version check in the same transaction proves the copy is still current. Stored positions are kept and new rows go between them, so an early row does not rewrite the later ones. The manifest names the documents of recent saves (`changes`, at most 80 saves and 600 documents), and another device fetches only those. When the list cannot vouch for every change, the device reads the whole revision as before. `syncPlan.ts` holds the rules; `householdSync.test.ts` counts the reads and writes. |
 | 62 | Opening reads a packed copy, not every row | A cold open used to bill one read per document, so a year of statements could spend the free daily allowance in about twenty opens. Each revision now carries a gzip copy of its documents in `pack/{part}` (`snapshotPack.ts`), stamped with the save it was made from. Opening reads the manifest, the copy, the settings and the settlements, then applies the saves the manifest names since that stamp. The documents stay the truth: a copy that is missing, damaged, incomplete or older than the change list is ignored, every document is read as before, and a new copy is written. The copy is refreshed after a full read, a full rewrite, or once it trails by 150 documents or 40 saves, and only for households over 100 documents. Settlements are never taken from it, because a member could then rewrite evidence. The copy is sent outside the save queue and in a transaction, because a plain batch is retried for ever while offline or out of allowance; a refusal only costs reads. When Firestore refuses a save, Mizan says the change is only on this page, why, and when the allowance returns. |
+| 63 | An offline copy, off by default, locked by the device | Firestore stays the only authority. A device may keep one encrypted copy of the household (`src/storage/deviceCopy.ts`): the last state the cloud confirmed, and the edits it has not. Firestore's own offline storage was rejected because it is plain text and its queued writes overwrite newer ones; SQLite was rejected because a ledger of this size is one 73 KB file that opens in milliseconds. The copy is AES-256-GCM under a random key. That key is sealed by Android Keystore and released once per fingerprint or PIN (`DeviceLock.kt`), or by a passkey's PRF output (Windows Hello), or by four generated words (64 bits, PBKDF2-SHA256, 600,000 rounds). Copy and key are both bound to the signed-in person, so parts cannot be swapped. The invite code is left out. Only one tab may hold a copy open. Mizan locks after ten minutes unused by reloading, erases the copy on sign-out, on lost access and when a lock is given up, and refuses to sign out while an edit exists only here. **Limits:** it protects a copy at rest, not a device already unlocked and compromised. Someone at an unlocked computer can delete the copy and use the saved Google sign-in, as they could before. Putting back an older copy is not detected; its edits are combined or questioned like any others. |
+| 64 | Edits name the state they began from | Any `AppData` the repository handed out or saved is a token for a confirmed state. `save(data, basis)` refuses when `basis` is not the newest one, and `combine` puts the two sets of changes together record by record and setting by setting (`combineEdits.ts`). Two linked transfers count as one record. Only a record both sides changed is shown to the person, with both versions; everything else is already combined whichever they pick. An edit is unsent exactly while the page differs from its basis, so there is no queue to corrupt. Retries wait 30 seconds, doubling to 15 minutes, so a spent allowance is not spent on asking. Settlements and monthly closes are evidence, so they are written at once or refused, never queued. Rollback needs no migration: the cloud documents are unchanged and an older client simply ignores the copy. |
+| 65 | The service worker stores whole versions | A version used to be cached one opened screen at a time, so an unopened screen was missing offline, and publishing broke tabs still open on the old one. The build now lists its files in `sw.js` (`scripts/offline-files.mjs`). A version is stored completely or not at all, files whose names carry a fingerprint are taken from the previous version, and that version is kept for open tabs. Stored files match whatever `Vary` says: a stored script that does not match leaves a blank page. App Check loads reCAPTCHA once and never tries again, so `securityScript.ts` repeats it, or a Mizan opened offline would stay offline. |
 
 ## Data model (schema v20)
 
@@ -257,7 +260,9 @@ after becoming overdue. History annotates one-off and protected amounts explicit
 - Rule application is order-independent (longest-match-wins, alphabetical tiebreak).
 - Settlement is a pure function of the month's transactions and confirmed shared-contribution evidence; `settleUp` is deterministic.
 - App access requires Firebase Auth. Financial data is written only to the active Firestore
-  household; browser financial payloads are legacy migration inputs, not live storage.
+  household; browser financial payloads are legacy migration inputs, not live storage. The opt-in
+  encrypted copy (ADR #63) holds what the cloud last confirmed and edits on their way to it.
+- Combining the same two sets of edits gives the same household on every device.
 
 ## Module map
 
@@ -266,7 +271,7 @@ src/
 ├── auth/            Firebase Auth wrapper + Google sign-in state
 ├── domain/          pure, tested: types, income, incomeMatch, categories, movements, assets, commitments, money, dates, rules, merchantSeeds, dedupe, accounts, transfers, contributions, summary, efficiency, accountCoverage, statementEvidence, monthlyClose, phoneTexts, cashPockets, ledgerChange
 ├── firebase/        Firebase client initialization from Vite env vars
-├── household/       household metadata, invite helpers, Firestore repository
+├── household/       household metadata, invite helpers, Firestore repository, combining two people's edits
 ├── import/          pure-ish, tested: statement parser registry + CSV importer
 │   ├── types.ts          StatementParser interface (canHandle, parse, password label)
 │   ├── registry.ts       dispatches a statement file to the right parser by extension
@@ -279,8 +284,9 @@ src/
 │   ├── ntbSavingsHtml.ts NTB savings/current statement parser (keeps credit rows)
 │   ├── dfccPdf.ts        DFCC password-protected-PDF plugin
 │   └── pdfText.ts        pdf.js wrapper: unlock + reconstruct text rows
-├── platform/        diagnostics, error boundary, saving files, and the Android app's message channel
-├── storage/         schema + migration (tested), repository seam + legacy local migration helpers
+├── platform/        diagnostics, error boundary, saving files, the device's own lock, and the Android app's message channel
+├── security/        encryption and key derivation shared by backups and the offline copy
+├── storage/         schema + migration (tested), repository seam, the encrypted offline copy, legacy local migration helpers
 └── ui/              thin React components; no business math
 
 android/
@@ -321,4 +327,5 @@ read/write batching only after the Core + Optional UX has shipped and its browse
 That tranche must preserve Firestore as the sole authority for live financial data, keep schema v20
 and split-cloud v13 readable throughout rollout, define rollback and mixed-client behavior, and pass
 emulator-backed conflict, failed-save recovery, and reload-persistence tests before migration.
-Its first parts, cheaper saves and cheaper opening on the same document layout, are ADR #61 and ADR #62.
+Its first parts, on the same document layout, are cheaper saves (ADR #61), cheaper opening (ADR #62) and
+combining stale edits (ADR #64).

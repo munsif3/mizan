@@ -13,6 +13,7 @@ import {
   type Auth,
 } from "firebase/auth";
 import { connectFirestoreEmulator, getFirestore, type Firestore } from "firebase/firestore";
+import { keepLoadingSecurityScript } from "./securityScript";
 
 export interface FirebaseServices {
   app: FirebaseApp;
@@ -66,10 +67,12 @@ function configureAppCheckDebugToken(): void {
 
 function initializeFirebaseAppCheck(app: FirebaseApp, siteKey: string): AppCheck {
   configureAppCheckDebugToken();
-  return initializeAppCheck(app, {
+  const appCheck = initializeAppCheck(app, {
     provider: new ReCaptchaEnterpriseProvider(siteKey),
     isTokenAutoRefreshEnabled: true,
   });
+  keepLoadingSecurityScript();
+  return appCheck;
 }
 
 export function firebaseConfigured(): boolean {

@@ -26,8 +26,8 @@ vi.mock("firebase/firestore", () => ({
   deleteDoc: firestore.deleteDoc,
   deleteField: firestore.deleteField,
   doc: (base: { path?: string }, ...parts: string[]) => ({ path: [base?.path, ...parts].filter(Boolean).join("/") }),
-  getDoc: firestore.getDoc,
-  getDocs: firestore.getDocs,
+  getDocFromServer: firestore.getDoc,
+  getDocsFromServer: firestore.getDocs,
   onSnapshot: firestore.onSnapshot,
   runTransaction: firestore.runTransaction,
   setDoc: firestore.setDoc,
@@ -61,6 +61,7 @@ function deferred<T>(): Deferred<T> {
 
 function docSnapshot(data: unknown | null) {
   return {
+    metadata: { fromCache: false },
     exists: () => data !== null,
     data: () => data,
   };
@@ -208,7 +209,7 @@ describe("Firestore household loading", () => {
     ));
     firestore.getDocs.mockResolvedValue(collectionSnapshot());
     let snapshotListener: ((snapshot: ReturnType<typeof docSnapshot>) => void) | undefined;
-    firestore.onSnapshot.mockImplementation((_ref: unknown, onData: typeof snapshotListener) => {
+    firestore.onSnapshot.mockImplementation((_ref: unknown, _options: unknown, onData: typeof snapshotListener) => {
       snapshotListener = onData;
       return () => undefined;
     });

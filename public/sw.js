@@ -1,17 +1,13 @@
-const CACHE_NAME = "mizan-app-v4";
-const APP_SHELL = [
-  "/",
-  "/index.html",
-  "/manifest.webmanifest",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-  "/fonts/instrument-sans-latin.woff2",
-  "/fonts/instrument-sans-latin-ext.woff2",
-  "/fonts/instrument-serif-latin.woff2",
-  "/fonts/instrument-serif-latin-ext.woff2",
-  "/fonts/instrument-serif-italic-latin.woff2",
-  "/fonts/instrument-serif-italic-latin-ext.woff2",
-];
+// The build fills in the next two lines: a fingerprint of this version, and every file it is made of.
+const BUILD = "dev";
+const FILES = [];
+const CACHE_PREFIX = "mizan-app-";
+const CACHE_NAME = `${CACHE_PREFIX}${BUILD}`;
+const SHELL = "/index.html";
+// On a connection that is there but hardly moving, the stored page is better than a blank one.
+const SLOW_MS = 4_000;
+// The server may say an answer depends on how it was asked for. These files do not.
+const ANY = { ignoreVary: true };
 
 const NOTIFICATION_DB = "mizan-pwa-v1";
 const NOTIFICATION_DB_VERSION = 1;
@@ -466,19 +462,66 @@ async function handleShareTarget(request) {
   return Response.redirect(new URL("/?share-target=statement", request.url).toString(), 303);
 }
 
+/** Hosting answers a missing file with the page itself, which must never be stored as a script. */
+function isTheFile(path, response) {
+  return response.ok && (path === SHELL || !(response.headers.get("content-type") || "").includes("text/html"));
+}
+
+async function storeFile(cache, path) {
+  // Names under /assets/ carry a fingerprint of their content, so another version's copy is just as good.
+  const known = path.startsWith("/assets/") ? await caches.match(path, ANY) : undefined;
+  const response = known || await fetch(path, { cache: "reload" });
+  if (!isTheFile(path, response)) throw new Error(`Could not store ${path}.`);
+  await cache.put(path, response);
+}
+
+/** Every file or none: half a version would open and then break on some screen. */
+async function storeVersion() {
+  const cache = await caches.open(CACHE_NAME);
+  await Promise.all(FILES.map((path) => storeFile(cache, path)));
+  const page = await cache.match(SHELL, ANY);
+  const needed = page ? (await page.text()).match(/\/assets\/[\w.-]+/g) || [] : [];
+  if (needed.some((path) => !FILES.includes(path))) throw new Error("The page belongs to another version.");
+}
+
+/** Keep the version before this one, for a tab still open on it that has yet to load one of its screens. */
+async function dropOldVersions() {
+  const old = (await caches.keys()).filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME);
+  await Promise.all(old.slice(0, -1).map((name) => caches.delete(name)));
+}
+
+async function storedPage() {
+  return await (await caches.open(CACHE_NAME)).match(SHELL, ANY) || await caches.match(SHELL, ANY);
+}
+
+async function openPage(request) {
+  const fresh = fetch(request);
+  // A page that arrives after the stored one was shown is not needed any more.
+  fresh.catch(() => undefined);
+  const slow = new Promise((resolve) => { setTimeout(resolve, SLOW_MS); });
+  const first = await Promise.race([fresh.catch(() => undefined), slow]);
+  if (first && first.status < 500) return first;
+  return await storedPage() || fresh.catch(() => Response.error());
+}
+
+async function openFile(request, path) {
+  const stored = await caches.match(request, ANY);
+  if (stored) return stored;
+  const response = await fetch(request);
+  if (path.startsWith("/assets/") && isTheFile(path, response)) {
+    const copy = response.clone();
+    void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
+  }
+  return response;
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)),
-  );
+  event.waitUntil(storeVersion());
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((names) =>
-      Promise.all(names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name))),
-    ).then(() => self.clients.claim()),
-  );
+  event.waitUntil(dropOldVersions().then(() => self.clients.claim()));
 });
 
 self.addEventListener("periodicsync", (event) => {
@@ -528,36 +571,12 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   if (url.origin !== self.location.origin) return;
 
-  const isBuildAsset = url.pathname.startsWith("/assets/");
-  const isNavigation = request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html";
-  const isMutableShellAsset = url.pathname === "/manifest.webmanifest";
-  if (!isNavigation && !isMutableShellAsset && !isBuildAsset) return;
-
-  // Real FetchEvents always expose waitUntil. Keep the cache fallback usable
-  // in lightweight Web Worker shims that only implement respondWith.
-  if (isNavigation && typeof event.waitUntil === "function") {
-    event.waitUntil(queueOperation(evaluateNotifications));
+  if (request.mode === "navigate" || url.pathname === "/" || url.pathname === SHELL) {
+    // Real FetchEvents always expose waitUntil. Keep the cache fallback usable
+    // in lightweight Web Worker shims that only implement respondWith.
+    if (typeof event.waitUntil === "function") event.waitUntil(queueOperation(evaluateNotifications));
+    event.respondWith(openPage(request));
+  } else if (url.pathname.startsWith("/assets/") || FILES.includes(url.pathname)) {
+    event.respondWith(openFile(request, url.pathname));
   }
-
-  if (isNavigation || isMutableShellAsset) {
-    event.respondWith(
-      fetch(request).then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      }).catch(async () => (await caches.match(request)) ?? (await caches.match("/index.html")) ?? Response.error()),
-    );
-    return;
-  }
-
-  // Vite asset names are content-hashed, so a cached response is immutable.
-  event.respondWith(caches.match(request).then((cached) => cached ?? fetch(request).then((response) => {
-    if (response.ok) {
-      const copy = response.clone();
-      caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-    }
-    return response;
-  })));
 });

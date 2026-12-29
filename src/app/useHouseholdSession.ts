@@ -18,20 +18,24 @@ import {
   saveUserProfile,
 } from "../household/firestoreRepository";
 import { hasLocalFinancialData } from "../household/households";
-import { cloudReason, sync, type SyncState } from "./syncState";
+import { cloudReason, cloudUnreachable, OFFLINE, sync, type SyncState } from "./syncState";
 import { migrateView, readLocalConvenience, writeLocalConvenience, type PersistedView } from "./localConvenience";
 import { EMPTY_LEDGER_FILTERS, useBrowserPreferences } from "./useBrowserPreferences";
-import type { HouseholdMeta, UserHouseholdLink } from "../household/types";
+import type { HouseholdMeta, UserHouseholdLink, UserProfile } from "../household/types";
 import { clearLegacyLocalData, hasLegacyLocalData, loadLegacyLocalData } from "../storage/legacyBrowserData";
-import type { DataRepository } from "../storage/repository";
-import { useCloudSync } from "./useCloudSync";
+import { failureText, type DataRepository } from "../storage/repository";
+import { useCloudSync, type HeldHousehold } from "./useCloudSync";
+import { useIdleLock } from "./useIdleLock";
+import { reportDiagnostic } from "../platform/diagnostics";
+import type { LockKind } from "../platform/deviceLock";
 import { reloadPage } from "../platform/reload";
-import { emptyData } from "../storage/schema";
+import { DeviceCopy, type KeptHousehold } from "../storage/deviceCopy";
+import { emptyData, migrate } from "../storage/schema";
 import { CLEAR_TRANSACTIONS_CONFIRMATION, RESET_CONFIRMATION } from "./destructiveConfirmations";
 import type { BeneficiaryFilter, PayerFilter } from "../ui/TransactionsView";
 
 export type View = PersistedView;
-export type BootstrapPhase = "idle" | "loading-profile" | "loading-household" | "needs-household" | "ready" | "error";
+export type BootstrapPhase = "idle" | "locked" | "loading-profile" | "loading-household" | "needs-household" | "ready" | "error";
 
 export type { ConflictResolution, HouseholdConflict } from "./useCloudSync";
 
@@ -107,6 +111,11 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
   const [deviceRefused, setDeviceRefused] = useState(false);
   const [householdDialog, setHouseholdDialog] = useState<"create" | "join" | null>(null);
   const authUid = auth.status === "signed-in" ? auth.user.uid : "";
+  const copy = useRef<DeviceCopy | null>(null);
+  /** How the copy on this device is locked, or null when none is kept here. */
+  const [copyLock, setCopyLock] = useState<LockKind | null>(null);
+  /** Set after opening from the copy, whose household details may be old. */
+  const detailsAreOld = useRef(false);
   const { privacy, setPrivacy, theme, setTheme, ledgerFilters, setLedgerFilters } = useBrowserPreferences(data, bootstrapPhase);
 
   const checkDevice = useCallback(async () => {
@@ -115,8 +124,73 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     return refused;
   }, [services]);
 
+  /** Everything a copy on this device needs beyond the held data, as of the latest render. */
+  const surroundings = useRef<Omit<KeptHousehold, "base" | "mine" | "asOf"> | null>(null);
+  const repositoryNow = useRef<FirestoreHouseholdRepository | null>(null);
+  const profile = {
+    activeHouseholdId: householdMeta?.id ?? "",
+    privacy,
+    theme,
+    lastView: view,
+    lastMonth: month,
+    categoryFilter: ledgerFilters.category,
+    beneficiaryFilter: ledgerFilters.beneficiary,
+    payerFilter: ledgerFilters.payer,
+  };
+  useEffect(() => {
+    repositoryNow.current = repository as FirestoreHouseholdRepository | null;
+    surroundings.current = householdMeta && { meta: householdMeta, monthlyCloses, profile };
+  });
+
+  const describeForCopy = useCallback(({ basis, mine, asOf }: HeldHousehold): KeptHousehold | null => {
+    const base = repositoryNow.current?.stateOf(basis);
+    return base && surroundings.current ? { ...surroundings.current, base, mine, asOf } : null;
+  }, []);
+
+  const keep = useCallback(async (held: HeldHousehold): Promise<boolean> => {
+    if (!copy.current) return false;
+    const household = describeForCopy(held);
+    if (!household) return false;
+    try {
+      await copy.current.write(household);
+      return true;
+    } catch (error) {
+      reportDiagnostic("device-copy", error);
+      return false;
+    }
+  }, [describeForCopy]);
+
+  /** Remove the copy kept for this person, whether or not it was opened. */
+  const eraseCopy = useCallback(async (uid: string) => {
+    const open = copy.current;
+    copy.current = null;
+    setCopyLock(null);
+    if (open) await open.erase();
+    else if (uid && await DeviceCopy.find(uid)) await DeviceCopy.forget(uid);
+  }, []);
+
+  const refreshDetails = useCallback(() => {
+    const repo = repositoryNow.current;
+    const id = surroundings.current?.meta.id;
+    if (!detailsAreOld.current || !repo || !id || !services || !authUid) return;
+    detailsAreOld.current = false;
+    void Promise.all([
+      loadHouseholdMeta(services.db, id), repo.loadMonthlyCloses(), loadUserHouseholds(services.db, authUid),
+    ]).then(([meta, closes, households]) => {
+      if (repositoryNow.current !== repo) return;
+      setHouseholdMeta(meta);
+      setMonthlyCloses(closes);
+      setAvailableHouseholds(households);
+    }).catch((error: unknown) => {
+      // The live subscription is what decides whether access was lost.
+      detailsAreOld.current = true;
+      reportDiagnostic("household-details", error);
+    });
+  }, [authUid, services]);
+
   const onAccessRemoved = useCallback(() => {
     const removedId = householdMeta?.id ?? "";
+    void eraseCopy(authUid).catch((error) => reportDiagnostic("device-copy", error));
     setRepository(null);
     setHouseholdMeta(null);
     setData(emptyData());
@@ -125,7 +199,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     setAvailableHouseholds((current) => current.filter((item) => item.householdId !== removedId));
     setBootstrapPhase("needs-household");
     setNotice("Your access to this household was removed.");
-  }, [householdMeta?.id]);
+  }, [authUid, eraseCopy, householdMeta?.id]);
 
   const {
     conflict,
@@ -133,10 +207,26 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     resetConflict,
     adoptLoadedData,
     flushPendingAutosave,
+    saveNow,
+    held,
+    keepNow,
     saveAuthoritativeSnapshot,
     saveMonthlyClose: writeMonthlyClose,
     saveSettlement: writeSettlement,
-  } = useCloudSync({ repository, data, setData, clearUndo, setSyncStatus, onAccessRemoved, checkDevice });
+  } = useCloudSync({ repository, data, setData, clearUndo, setSyncStatus, onAccessRemoved, checkDevice, keep, onReached: refreshDetails });
+
+  // The copy also carries these, and they change without the household's data changing.
+  useEffect(() => {
+    if (repository) void keepNow();
+  }, [householdMeta, keepNow, monthlyCloses, repository]);
+
+  const lock = useCallback(async () => {
+    const current = held();
+    // Locking forgets the page, so it waits while an edit is stored nowhere else.
+    if (current && !await keep(current) && current.mine) return;
+    reloadPage();
+  }, [held, keep]);
+  useIdleLock(copyLock !== null && repository !== null, lock);
 
   useEffect(() => {
     if (auth.status === "loading") {
@@ -153,14 +243,33 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
       setAvailableHouseholds([]);
       return;
     }
+    if (bootstrapPhase !== "loading-profile") return;
     loadUserHouseholds(services.db, authUid)
       .then(setAvailableHouseholds)
       .catch((error) => setSyncStatus(sync.error(`Could not load households: ${(error as Error).message}`)));
-  }, [authUid, services, bootstrapAttempt]);
+  }, [authUid, services, bootstrapPhase]);
+
+  const applyProfile = useCallback((next: Partial<UserProfile>) => {
+    setPrivacy(next.privacy === true);
+    if (next.theme) setTheme(next.theme);
+    setView(migrateView(next.lastView ?? ""));
+    if (next.lastMonth) setMonth(next.lastMonth);
+    setLedgerFilters({
+      category: (next.categoryFilter || "all") as CategoryKey | "all",
+      beneficiary: beneficiaryFilterValue(next.beneficiaryFilter),
+      payer: payerFilterValue(next.payerFilter),
+    });
+  }, [setLedgerFilters, setPrivacy, setTheme]);
 
   useEffect(() => {
     if (!authUid || auth.status !== "signed-in" || !services) {
       profileLoaded.current = false;
+      // Signed out from elsewhere: the copy stays, locked, for when the same person signs in again.
+      copy.current?.close();
+      copy.current = null;
+      setCopyLock(null);
+      setRepository(null);
+      setData(emptyData());
       setBootstrapPhase("idle");
       setBootstrapError("");
       return;
@@ -173,7 +282,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     setHouseholdMeta(null);
     setData(emptyData());
     setMonthlyCloses([]);
-    setBootstrapPhase("loading-profile");
+    setBootstrapPhase("idle");
     setBootstrapError("");
     setSyncStatus(sync.syncing("Loading cloud profile"));
     startupMark("profile-start");
@@ -181,19 +290,26 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     const activation = ++activationVersion.current;
     void (async () => {
       try {
+        const keptLock = await DeviceCopy.find(authUid).catch((error: unknown) => {
+          reportDiagnostic("device-copy", error);
+          return null;
+        });
+        if (cancelled) return;
+        if (keptLock) {
+          // The copy may hold edits the cloud has never seen, so it opens before anything else is loaded.
+          setCopyLock(keptLock);
+          setBootstrapPhase("locked");
+          setSyncStatus(sync.idle("Mizan is locked"));
+          return;
+        }
+        // Without a copy there is nothing to show, and the cloud's own wait for a connection has no end.
+        if (!navigator.onLine) throw new Error(OFFLINE);
+        setBootstrapPhase("loading-profile");
         const profile = await loadUserProfile(services.db, authUid);
         if (cancelled) return;
         startupMark("profile-ready");
         startupMeasure("profile", "profile-start", "profile-ready");
-        setPrivacy(profile.privacy);
-        if (profile.theme) setTheme(profile.theme);
-        setView(migrateView(profile.lastView));
-        if (profile.lastMonth) setMonth(profile.lastMonth);
-        setLedgerFilters({
-          category: (profile.categoryFilter || "all") as CategoryKey | "all",
-          beneficiary: beneficiaryFilterValue(profile.beneficiaryFilter),
-          payer: payerFilterValue(profile.payerFilter),
-        });
+        applyProfile(profile);
 
         const householdId = profile.activeHouseholdId || readLocalConvenience(ACTIVE_HOUSEHOLD_KEY);
         if (!householdId) {
@@ -234,7 +350,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
         if (!cancelled && activated) profileLoaded.current = true;
       } catch (error) {
         if (cancelled) return;
-        const message = (error as Error).message;
+        const message = failureText(error);
         if (/permission/i.test(message)) await checkDevice();
         if (cancelled) return;
         setBootstrapError(cloudReason(message));
@@ -245,21 +361,66 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     return () => {
       cancelled = true;
     };
-  }, [authUid, checkDevice, services, bootstrapAttempt]);
+  }, [applyProfile, authUid, checkDevice, services, bootstrapAttempt]);
+
+  useEffect(() => {
+    if (bootstrapPhase !== "error") return undefined;
+    const again = () => setBootstrapAttempt((attempt) => attempt + 1);
+    window.addEventListener("online", again);
+    return () => window.removeEventListener("online", again);
+  }, [bootstrapPhase]);
+
+  /** Open the copy kept on this device, then let the subscription bring in what it missed. */
+  async function unlock(words = ""): Promise<void> {
+    if (!services || !authUid) return;
+    const activation = ++activationVersion.current;
+    const { copy: opened, household } = await DeviceCopy.unlock(authUid, words);
+    if (activation !== activationVersion.current) {
+      opened.close();
+      return;
+    }
+    copy.current = opened;
+    const repo = new FirestoreHouseholdRepository(services.db, household.meta.id, authUid);
+    const basis = repo.restore(household.base);
+    applyProfile(household.profile);
+    detailsAreOld.current = true;
+    adoptLoadedData(basis, { mine: household.mine && migrate(household.mine), asOf: household.asOf });
+    setMonthlyCloses(household.monthlyCloses);
+    setHouseholdMeta(household.meta);
+    setRepository(repo);
+    profileLoaded.current = true;
+    setBootstrapPhase("ready");
+    setSyncStatus(sync.syncing("Checking for newer changes"));
+  }
+
+  /** Start keeping an encrypted copy here. Mizan asks for the same lock every time it opens from now on. */
+  async function turnOnCopy(kind: LockKind, words = ""): Promise<void> {
+    const household = held() && describeForCopy(held()!);
+    if (!household) throw new Error("Wait until the household has finished loading, then try again.");
+    copy.current = await DeviceCopy.create(authUid, kind, words, household);
+    setCopyLock(kind);
+    await keepNow();
+  }
+
+  async function turnOffCopy(): Promise<void> {
+    await flushPendingAutosave();
+    await eraseCopy(authUid);
+    await keepNow();
+  }
+
+  /** For a copy nobody can open any more. Edits that never left this device go with it. */
+  async function abandonCopy(): Promise<void> {
+    await eraseCopy(authUid);
+    await signOutUser();
+  }
 
   useEffect(() => {
     if (auth.status !== "signed-in" || !services || !profileLoaded.current) return undefined;
     const timer = window.setTimeout(() => {
-      saveUserProfile(services.db, auth.user.uid, {
-        activeHouseholdId: householdMeta?.id ?? "",
-        privacy,
-        theme,
-        lastView: view,
-        lastMonth: month,
-        categoryFilter: ledgerFilters.category,
-        beneficiaryFilter: ledgerFilters.beneficiary,
-        payerFilter: ledgerFilters.payer,
-      }).catch((error) => setSyncStatus(sync.error(`Could not save cloud profile: ${(error as Error).message}`)));
+      saveUserProfile(services.db, auth.user.uid, profile).catch((error) => {
+        // Losing which tab was open is not worth a warning, and the household's own state says it is offline.
+        if (!cloudUnreachable(failureText(error))) setSyncStatus(sync.error(`Could not save cloud profile: ${(error as Error).message}`));
+      });
     }, 300);
     return () => window.clearTimeout(timer);
   }, [auth, services, householdMeta?.id, privacy, theme, view, month, ledgerFilters]);
@@ -397,9 +558,8 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     const activation = ++activationVersion.current;
     await flushPendingAutosave();
     const meta = await createFirestoreHousehold(services.db, auth.user, name, initialData);
-    const repo = new FirestoreHouseholdRepository(services.db, meta.id, auth.user.uid);
     if (activation !== activationVersion.current) return;
-    const activated = await activateHousehold(meta, { activation }, { repo, cloudData: initialData });
+    const activated = await activateHousehold(meta, { activation });
     if (activated && willMigrateLegacyData) finishLegacyMigration();
     void loadUserHouseholds(services.db, auth.user.uid).then(setAvailableHouseholds).catch(() => undefined);
     setNotice(`Household created. Invite code: ${meta.inviteCode}`);
@@ -481,6 +641,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
       await flushPendingAutosave();
       const leavingId = householdMeta.id;
       await leaveFirestoreHousehold(services.db, leavingId, auth.user.uid);
+      await eraseCopy(auth.user.uid);
       activationVersion.current += 1;
       setRepository(null);
       setHouseholdMeta(null);
@@ -515,6 +676,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
       return;
     }
     activationVersion.current += 1;
+    await eraseCopy(authUid);
     await signOutUser();
     setRepository(null);
     setHouseholdMeta(null);
@@ -566,6 +728,13 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     bootstrapError,
     deviceRefused,
     reloadPage,
+    saveNow,
+    copyLock,
+    unlock,
+    turnOnCopy,
+    turnOffCopy,
+    abandonCopy,
+    lock,
     retryBootstrap: () => setBootstrapAttempt((attempt) => attempt + 1),
     saveAuthoritativeSnapshot,
     clearActiveHouseholdTransactions,

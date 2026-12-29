@@ -2,99 +2,14 @@ import type { Firestore } from "firebase/firestore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppData, Transaction } from "../domain/types";
 import { emptyData } from "../storage/schema";
+import { store } from "./pretendFirestore";
 
-/** An in-memory Firestore that bills like the real one: one read or write per document. */
-const store = vi.hoisted(() => {
-  type Doc = Record<string, unknown>;
-  const docs = new Map<string, Doc>();
-  const listeners = new Set<{ path: string; notify: () => void }>();
-  const bill = { reads: 0, writes: 0, deletes: 0 };
-  class FakeBytes {
-    constructor(readonly value: Uint8Array) {}
-    static fromUint8Array(value: Uint8Array) { return new FakeBytes(value.slice()); }
-    toUint8Array() { return this.value.slice(); }
-  }
-  // Firestore hands fields back in its own order, never the order they were written in.
-  const copy = (value: unknown): unknown => value instanceof FakeBytes ? value : Array.isArray(value)
-    ? value.map(copy)
-    : value && typeof value === "object"
-      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => b.localeCompare(a)).map(([key, item]) => [key, copy(item)]))
-      : value;
-  const snapshot = (path: string) => {
-    const data = docs.get(path);
-    return { id: path.split("/").at(-1)!, ref: { path }, exists: () => Boolean(data), data: () => (data ? copy(data) : undefined) };
-  };
-  const state = { failNextCommit: false, refusePack: false, stallPack: null as Promise<void> | null };
-  return {
-    docs, bill, listeners, state, snapshot, copy, FakeBytes,
-    commit(writes: Array<{ path: string; data: Doc | null }>) {
-      if (state.failNextCommit) {
-        state.failNextCommit = false;
-        throw new Error("Quota exceeded.");
-      }
-      if (state.refusePack && writes.some(({ path }) => path.includes("/pack/"))) throw new Error("Missing or insufficient permissions.");
-      for (const { path, data } of writes) {
-        if (data) { docs.set(path, copy(data) as Doc); bill.writes += 1; }
-        else { docs.delete(path); bill.deletes += 1; }
-      }
-      for (const { path, notify } of [...listeners]) if (writes.some((write) => write.path === path)) notify();
-    },
-  };
-});
-
-vi.mock("firebase/firestore", () => {
-  const ref = (base: { path?: string }, ...parts: string[]) => ({ path: [base?.path, ...parts].filter(Boolean).join("/") });
-  const collecting = () => {
-    const writes: Array<{ path: string; data: Record<string, unknown> | null }> = [];
-    return {
-      writes,
-      set: (target: { path: string }, data: Record<string, unknown>) => { writes.push({ path: target.path, data }); },
-      delete: (target: { path: string }) => { writes.push({ path: target.path, data: null }); },
-    };
-  };
-  const getDoc = async (target: { path: string }) => {
-    store.bill.reads += 1;
-    return store.snapshot(target.path);
-  };
-  return {
-    Bytes: store.FakeBytes, collection: ref, doc: ref, getDoc,
-    getDocs: async (target: { path: string }) => {
-      const docs = [...store.docs.keys()]
-        .filter((path) => path.startsWith(`${target.path}/`) && !path.slice(target.path.length + 1).includes("/"))
-        .map(store.snapshot);
-      store.bill.reads += Math.max(1, docs.length);
-      return { docs };
-    },
-    onSnapshot: (target: { path: string }, onData: (value: unknown) => void) => {
-      const notify = () => {
-        store.bill.reads += 1;
-        const value = store.snapshot(target.path);
-        const frozen = value.data();
-        queueMicrotask(() => onData({ ...value, data: () => frozen }));
-      };
-      const listener = { path: target.path, notify };
-      store.listeners.add(listener);
-      notify();
-      return () => store.listeners.delete(listener);
-    },
-    runTransaction: async (_db: unknown, update: (transaction: unknown) => Promise<unknown>) => {
-      const writes = collecting();
-      await update({ ...writes, get: getDoc });
-      if (writes.writes.some(({ path }) => path.includes("/pack/"))) await store.state.stallPack;
-      store.commit(writes.writes);
-    },
-    writeBatch: () => {
-      const writes = collecting();
-      return { ...writes, commit: async () => store.commit(writes.writes) };
-    },
-    setDoc: vi.fn(), deleteDoc: vi.fn(), updateDoc: vi.fn(), deleteField: vi.fn(), serverTimestamp: vi.fn(), query: vi.fn(), where: vi.fn(),
-  };
-});
+vi.mock("firebase/firestore", async () => (await import("./pretendFirestore")).firestoreModule);
 
 const { FirestoreHouseholdRepository } = await import("./firestoreRepository");
 
 const MANIFEST = "households/home/snapshotManifest/current";
-const device = (uid = "munsif") => new FirestoreHouseholdRepository({} as Firestore, "home", uid);
+const device = (uid = "alex") => new FirestoreHouseholdRepository({} as Firestore, "home", uid);
 
 function row(id: string, date: string, amount = 100): Transaction {
   return {
@@ -168,17 +83,17 @@ describe("what a household edit costs", () => {
   });
 
   it("adds only what changed since the packed copy when it opens", async () => {
-    const here = await openWindow("munsif");
+    const here = await openWindow("alex");
     await here.repository.save(sorted(sorted(here.data, "t1", "food"), "t2", "transport"));
     expect(packVersion()).not.toBe(savedVersion());
     resetBill();
-    const opened = await device("sara").load();
+    const opened = await device("robin").load();
     expect(store.bill.reads).toBe(7);
     expect(opened).toEqual(await rowByRow());
   });
 
   it("refreshes the packed copy before catching up gets expensive", async () => {
-    const here = await openWindow("munsif");
+    const here = await openWindow("alex");
     let data = here.data;
     for (let index = 0; index < 160; index += 1) data = sorted(data, `t${index}`, "food");
     await here.repository.save(data);
@@ -189,7 +104,7 @@ describe("what a household edit costs", () => {
     }
     await settle();
     resetBill();
-    const opened = await device("sara").load();
+    const opened = await device("robin").load();
     expect(store.bill.reads).toBeLessThan(60);
     expect(opened).toEqual(await rowByRow());
   });
@@ -217,7 +132,7 @@ describe("what a household edit costs", () => {
   });
 
   it("opens from a packed copy newer than the marker it started with", async () => {
-    const here = await openWindow("munsif");
+    const here = await openWindow("alex");
     const old = store.docs.get(MANIFEST)!;
     let data = here.data;
     for (let index = 0; index < 160; index += 1) data = sorted(data, `t${index}`, "food");
@@ -226,7 +141,7 @@ describe("what a household edit costs", () => {
     const latest = store.docs.get(MANIFEST)!;
     store.docs.set(MANIFEST, old);
     resetBill();
-    const opening = device("sara").load();
+    const opening = device("robin").load();
     store.docs.set(MANIFEST, latest);
     expect((await opening).transactions.filter((item) => item.category === "food")).toHaveLength(160);
     expect(store.bill.reads).toBeLessThan(10);
@@ -236,7 +151,7 @@ describe("what a household edit costs", () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
     for (const path of packPaths()) store.docs.delete(path);
     store.state.refusePack = true;
-    const here = await openWindow("munsif");
+    const here = await openWindow("alex");
     await vi.waitFor(() => expect(quiet).toHaveBeenCalledTimes(1));
     let data = here.data;
     for (let index = 0; index < 5; index += 1) {
@@ -254,7 +169,7 @@ describe("what a household edit costs", () => {
     for (const path of packPaths()) store.docs.delete(path);
     let finish = () => {};
     store.state.stallPack = new Promise((resolve) => { finish = resolve; });
-    const here = await openWindow("munsif");
+    const here = await openWindow("alex");
     await settle();
     await here.repository.save(sorted(here.data, "t3", "food"));
     expect(packPaths()).toHaveLength(0);
@@ -262,11 +177,11 @@ describe("what a household edit costs", () => {
     finish();
     store.state.stallPack = null;
     await vi.waitFor(() => expect(packPaths()).toHaveLength(1));
-    expect(await device("sara").load()).toEqual(await rowByRow());
+    expect(await device("robin").load()).toEqual(await rowByRow());
   });
 
   it("sorts one row without reading or rewriting the other 1,800", async () => {
-    const here = await openWindow("munsif");
+    const here = await openWindow("alex");
     resetBill();
 
     await here.repository.save(sorted(here.data, "t900", "food"));
@@ -278,8 +193,8 @@ describe("what a household edit costs", () => {
   });
 
   it("sends another open device only the row that changed", async () => {
-    const here = await openWindow("munsif");
-    const there = await openWindow("sara");
+    const here = await openWindow("alex");
+    const there = await openWindow("robin");
     resetBill();
 
     await here.repository.save(sorted(here.data, "t900", "food"));
@@ -291,8 +206,8 @@ describe("what a household edit costs", () => {
   });
 
   it("adds an early row without rewriting the later ones, and every device sees the same order", async () => {
-    const here = await openWindow("munsif");
-    const there = await openWindow("sara");
+    const here = await openWindow("alex");
+    const there = await openWindow("robin");
     resetBill();
 
     const next = withRow(here.data, row("late-find", "2026-01-15"));
@@ -306,8 +221,8 @@ describe("what a household edit costs", () => {
   });
 
   it("removes a deleted row everywhere", async () => {
-    const here = await openWindow("munsif");
-    const there = await openWindow("sara");
+    const here = await openWindow("alex");
+    const there = await openWindow("robin");
     await here.repository.save({ ...here.data, transactions: here.data.transactions.filter((item) => item.id !== "t5") });
     await vi.waitFor(() => expect(there.updates).toBe(1));
     expect(there.data.transactions.some((item) => item.id === "t5")).toBe(false);
@@ -315,8 +230,8 @@ describe("what a household edit costs", () => {
   });
 
   it("lets a device that slept through several saves fetch just those", async () => {
-    const here = await openWindow("munsif");
-    const sleeping = await openWindow("sara");
+    const here = await openWindow("alex");
+    const sleeping = await openWindow("robin");
     sleeping.close();
     let data = here.data;
     for (let index = 0; index < 20; index += 1) {
@@ -331,8 +246,8 @@ describe("what a household edit costs", () => {
   });
 
   it("wakes for the price of the missed rows", async () => {
-    const here = await openWindow("munsif");
-    const sleeping = await openWindow("sara");
+    const here = await openWindow("alex");
+    const sleeping = await openWindow("robin");
     sleeping.close();
     await here.repository.save(sorted(here.data, "t1", "food"));
     resetBill();
@@ -341,7 +256,7 @@ describe("what a household edit costs", () => {
   });
 
   it("reloads everything when an older version of Mizan saved without a change list", async () => {
-    const there = await openWindow("sara");
+    const there = await openWindow("robin");
     const manifest = store.docs.get(MANIFEST)!;
     const root = `households/home/snapshots/${String(manifest.activeRevision)}`;
     const { changes: _changes, ...old } = manifest;
@@ -354,8 +269,8 @@ describe("what a household edit costs", () => {
   });
 
   it("still refuses an edit made on top of an outdated copy, then lets the household choose", async () => {
-    const here = device("munsif");
-    const there = device("sara");
+    const here = device("alex");
+    const there = device("robin");
     const mine = await here.load();
     await there.save(sorted(await there.load(), "t1", "food"));
 
@@ -367,8 +282,51 @@ describe("what a household edit costs", () => {
     expect(final.transactions.filter((item) => item.category !== "uncategorized").map((item) => item.id)).toEqual(["t1", "t2"]);
   });
 
+  it("never undoes another device's change with an edit that began before it arrived", async () => {
+    const here = await openWindow("alex");
+    const there = await openWindow("robin");
+    const basis = here.data;
+    const mine = sorted(basis, "t2", "transport");
+    await there.repository.save(withRow(sorted(there.data, "t1", "food"), row("new", "2026-06-01")));
+    await vi.waitFor(() => expect(here.updates).toBe(1));
+
+    // This device already knows the newer copy, so only the starting point gives the late edit away.
+    await expect(here.repository.save(mine, basis)).rejects.toThrow(/changed on another device/);
+    const combined = here.repository.combine(mine, basis);
+    expect(combined.clashes).toEqual([]);
+    await here.repository.save(combined.ours, combined.basis);
+    const final = await rowByRow();
+    expect(final.transactions.filter((item) => item.category !== "uncategorized").map((item) => item.id)).toEqual(["t1", "t2"]);
+    expect(final.transactions.some((item) => item.id === "new")).toBe(true);
+  });
+
+  it("carries on from a copy kept on this device for the price of what it missed", async () => {
+    const before = await openWindow("alex");
+    before.close();
+    const kept = JSON.parse(JSON.stringify(before.repository.stateOf(before.data)));
+    const offlineEdit = sorted(before.data, "t9", "dining");
+    const there = await openWindow("robin");
+    await there.repository.save(sorted(there.data, "t1", "food"));
+    there.close();
+    resetBill();
+
+    const later = device("alex");
+    const basis = later.restore(kept);
+    expect(basis).toEqual(before.data);
+    expect(store.bill.reads).toBe(0);
+    await expect(later.save(offlineEdit, basis)).rejects.toThrow(/changed on another device/);
+    await later.load();
+    const combined = later.combine(offlineEdit, basis);
+    await later.save(combined.ours, combined.basis);
+    await settle();
+    // The marker for the refused save, then marker, settings and the missed row, then the marker again.
+    expect(store.bill.reads).toBe(5);
+    expect(packVersion()).not.toBe(savedVersion());
+    expect((await rowByRow()).transactions.filter((item) => item.category !== "uncategorized").map((item) => item.id)).toEqual(["t1", "t9"]);
+  });
+
   it("does not mistake a refused save for a saved one", async () => {
-    const here = await openWindow("munsif");
+    const here = await openWindow("alex");
     const edited = sorted(here.data, "t3", "food");
     store.state.failNextCommit = true;
     await expect(here.repository.save(edited)).rejects.toThrow("Quota exceeded.");
@@ -379,11 +337,11 @@ describe("what a household edit costs", () => {
   });
 
   it("keeps settlements through later saves on either device", async () => {
-    const here = await openWindow("munsif");
-    const there = await openWindow("sara");
+    const here = await openWindow("alex");
+    const there = await openWindow("robin");
     await here.repository.appendSettlement({
       id: "s1", householdId: "home", month: "2026-07", fromMemberId: "a", toMemberId: "b", amount: 10,
-      settledAt: "2026-07-31T10:00:00.000Z", settledByUid: "munsif",
+      settledAt: "2026-07-31T10:00:00.000Z", settledByUid: "alex",
     });
     await vi.waitFor(() => expect(there.data.settlements).toHaveLength(1));
     await there.repository.save(sorted(there.data, "t4", "food"));
@@ -399,7 +357,7 @@ describe("what a household edit costs", () => {
     store.docs.clear();
     await device().save(year(240));
     await packedUpToDate();
-    const windows = [await openWindow("munsif"), await openWindow("sara")];
+    const windows = [await openWindow("alex"), await openWindow("robin")];
     for (let round = 0; round < 250; round += 1) {
       const mine = windows[random() < 0.5 ? 0 : 1]!;
       const pick = mine.data.transactions[Math.floor(random() * mine.data.transactions.length)]!;

@@ -1,4 +1,5 @@
 import type { DocumentData } from "firebase/firestore";
+import type { Bytes } from "../security/bytes";
 import type { StoredDocs } from "./syncPlan";
 
 /**
@@ -40,7 +41,7 @@ export function canPack(): boolean {
   return typeof CompressionStream === "function" && typeof DecompressionStream === "function";
 }
 
-async function through(bytes: Uint8Array<ArrayBuffer>, stream: CompressionStream | DecompressionStream): Promise<Uint8Array> {
+async function through(bytes: Bytes, stream: CompressionStream | DecompressionStream): Promise<Bytes> {
   const writer = stream.writable.getWriter();
   const [buffer] = await Promise.all([
     new Response(stream.readable).arrayBuffer(),
@@ -49,9 +50,17 @@ async function through(bytes: Uint8Array<ArrayBuffer>, stream: CompressionStream
   return new Uint8Array(buffer);
 }
 
+export function packJson(value: unknown): Promise<Bytes> {
+  return through(new TextEncoder().encode(JSON.stringify(value)), new CompressionStream("gzip"));
+}
+
+export async function unpackJson(packed: Bytes): Promise<unknown> {
+  return JSON.parse(new TextDecoder().decode(await through(packed, new DecompressionStream("gzip"))));
+}
+
 export async function packDocs(docs: Record<string, StoredDocs>, version: string): Promise<PackPart[]> {
   const plain = Object.fromEntries(Object.entries(docs).map(([name, items]) => [name, [...items]]));
-  const packed = await through(new TextEncoder().encode(JSON.stringify(plain)), new CompressionStream("gzip"));
+  const packed = await packJson(plain);
   const parts = Math.max(1, Math.ceil(packed.length / PART_BYTES));
   return Array.from({ length: parts }, (_, part) => ({
     version, part, parts, bytes: packed.slice(part * PART_BYTES, (part + 1) * PART_BYTES),
@@ -75,8 +84,7 @@ export async function unpackDocs(
     packed.set(bytes, offset);
     offset += bytes.length;
   }
-  const plain = JSON.parse(new TextDecoder().decode(await through(packed, new DecompressionStream("gzip")))) as
-    Record<string, Array<[string, DocumentData]>>;
+  const plain = await unpackJson(packed) as Record<string, Array<[string, DocumentData]>>;
   if (!names.every((name) => Array.isArray(plain[name]))) return null;
   return { version: first.version, docs: Object.fromEntries(names.map((name) => [name, new Map(plain[name])])) };
 }

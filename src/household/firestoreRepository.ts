@@ -4,8 +4,9 @@ import {
   deleteField,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
+  // Always the server's answer: offline, the plain versions report an empty household instead of failing.
+  getDocFromServer as getDoc,
+  getDocsFromServer as getDocs,
   onSnapshot,
   runTransaction,
   serverTimestamp,
@@ -20,23 +21,33 @@ import {
   type WriteBatch,
 } from "firebase/firestore";
 import type { AuthUser } from "../auth/authStore";
-import type { Account, AppData, AssetHolding, Counterparty, CustomCategory, EfficiencyPlan, FixedCost, IncomeReceipt, Member, SharedContribution, Settlement, Transaction, MonthlyClose } from "../domain/types";
-import type { DataRepository, RepositorySubscriptionOptions } from "../storage/repository";
+import type { AppData, Settlement, MonthlyClose } from "../domain/types";
+import { CHANGED_ELSEWHERE, failureText, type CombinedHousehold, type DataRepository, type RepositorySubscriptionOptions } from "../storage/repository";
 import { normalizeMonthlyClose } from "../domain/monthlyClose";
 import {
   appDataToCloudCollections,
-  cloudCollectionsToAppData,
   createCloudSnapshotManifest,
   createHouseholdMeta,
   householdIdFromInvite,
   makeInviteCode,
-  safeDocId,
 } from "./households";
+import {
+  appDataFromDocs,
+  changedDocs,
+  cleanForFirestore,
+  documentCount,
+  householdDocs,
+  isDocumentPath,
+  ORDER_FIELD,
+  SNAPSHOT_DATA_COLLECTIONS,
+  type ConfirmedHousehold,
+  type DataCollection,
+  type HouseholdDocs,
+} from "./householdDocs";
+import { combineEdits } from "./combineEdits";
 import type {
   CloudChange,
   CloudCollections,
-  CloudCsvPreset,
-  CloudMerchantRule,
   CloudSnapshotManifest,
   CloudSettings,
   HouseholdMeta,
@@ -45,59 +56,34 @@ import type {
 } from "./types";
 import { loadLegacyManifestlessHousehold } from "./legacyManifestlessFirestoreAdapter";
 import { reportDiagnostic } from "../platform/diagnostics";
-import { appendChange, changesSince, planOrder, readChanges, sameDocument, type StoredDocs } from "./syncPlan";
+import { appendChange, changesSince, readChanges, type StoredDocs } from "./syncPlan";
 import { canPack, packDocs, shouldRepack, unpackDocs, type PackDebt } from "./snapshotPack";
 
 const META_DOC = "current";
 const SETTINGS_DOC = "current";
 const SNAPSHOT_MANIFEST_DOC = "current";
 const PROFILE_DOC = "current";
-const ORDER_FIELD = "__order";
 const BATCH_LIMIT = 450;
 // firestore.rules looks up each copied settlement, and Firebase allows 20 lookups per batch.
 const SETTLEMENT_BATCH_LIMIT = 8;
 
-/** The subcollections that make up one snapshot revision. */
-const SNAPSHOT_DATA_COLLECTIONS = [
-  "transactions",
-  "sharedContributions",
-  "settlements",
-  "accounts",
-  "fixedCosts",
-  "assetHoldings",
-  "incomeReceipts",
-  "efficiencyPlans",
-  "members",
-  "customCategories",
-  "counterparties",
-  "merchantRules",
-  "csvPresets",
-] as const;
-
 /** Settlements are evidence nobody may rewrite, so they are always read from their own documents. */
 const PACKED_COLLECTIONS = SNAPSHOT_DATA_COLLECTIONS.filter((name) => name !== "settlements");
 const PACK_COLLECTION = "pack";
+
+const EDIT_REFUSED = `This household ${CHANGED_ELSEWHERE}. Reload before saving your edit.`;
 
 // Obsolete revisions younger than this are left alone so cleanup never races an
 // in-flight publish from another device.
 const SNAPSHOT_RETENTION_GRACE_MS = 60 * 60 * 1000;
 
 type BatchJob = (batch: WriteBatch) => void;
-type DataCollection = (typeof SNAPSHOT_DATA_COLLECTIONS)[number];
-type HouseholdDocs = Record<DataCollection, StoredDocs>;
 
-/** One document a save has to write, or delete when `next` is null. */
-interface DocumentChange {
-  name: DataCollection;
-  id: string;
-  next: DocumentData | null;
-}
-
-/** The household exactly as Firestore last confirmed it, so a save compares without reading it all again. */
-interface ConfirmedHousehold {
-  settings: CloudSettings;
-  docs: HouseholdDocs;
-  changes: CloudChange[];
+/** One device's last confirmed copy of the household, as plain JSON. */
+export interface StoredHousehold extends Omit<ConfirmedHousehold, "docs"> {
+  docs: Record<DataCollection, Array<[string, DocumentData]>>;
+  /** The save the cloud's packed copy holds, so it is not written again for nothing. */
+  packed: string;
 }
 
 function metaRef(db: Firestore, householdId: string) {
@@ -155,20 +141,6 @@ function manifestVersion(manifest: Partial<CloudSnapshotManifest>): string {
   return typeof manifest.versionToken === "string" && manifest.versionToken
     ? manifest.versionToken
     : `${manifest.activeRevision ?? ""}|${manifest.updatedAt ?? ""}`;
-}
-
-function cleanForFirestore(value: unknown): DocumentData {
-  return JSON.parse(JSON.stringify(value)) as DocumentData;
-}
-
-function withoutWriteMetadata(value: DocumentData): DocumentData {
-  const { updatedAt: _updatedAt, updatedBy: _updatedBy, ...rest } = value;
-  return rest;
-}
-
-function stripOrder<T>(data: DocumentData): T {
-  const { [ORDER_FIELD]: _order, ...rest } = data;
-  return rest as T;
 }
 
 function linkFromMeta(meta: HouseholdMeta, uid: string): UserHouseholdLink {
@@ -233,99 +205,6 @@ type FirestoreCollectionRef = ReturnType<typeof collection>;
 async function readCollection(ref: FirestoreCollectionRef): Promise<StoredDocs> {
   const snapshot = await getDocs(ref);
   return new Map(snapshot.docs.map((item) => [item.id, item.data()]));
-}
-
-function orderedItems<T>(docs: StoredDocs): T[] {
-  return [...docs.values()]
-    .map((data) => ({ order: Number(data[ORDER_FIELD] ?? 0), data: stripOrder<T>(data) }))
-    .sort((a, b) => a.order - b.order)
-    .map((item) => item.data);
-}
-
-function keyedItems<T>(docs: StoredDocs): T[] {
-  return [...docs.values()] as T[];
-}
-
-function appDataFromDocs(settings: CloudSettings, docs: HouseholdDocs): AppData {
-  return cloudCollectionsToAppData({
-    settings,
-    transactions: orderedItems<Transaction>(docs.transactions),
-    sharedContributions: orderedItems<SharedContribution>(docs.sharedContributions),
-    settlements: orderedItems<Settlement>(docs.settlements),
-    accounts: orderedItems<Account>(docs.accounts),
-    fixedCosts: orderedItems<FixedCost>(docs.fixedCosts),
-    assetHoldings: orderedItems<AssetHolding>(docs.assetHoldings),
-    incomeReceipts: orderedItems<IncomeReceipt>(docs.incomeReceipts),
-    efficiencyPlans: orderedItems<EfficiencyPlan>(docs.efficiencyPlans),
-    members: orderedItems<Member>(docs.members),
-    customCategories: orderedItems<CustomCategory>(docs.customCategories),
-    counterparties: orderedItems<Counterparty>(docs.counterparties),
-    merchantRules: keyedItems<CloudMerchantRule>(docs.merchantRules),
-    csvPresets: keyedItems<CloudCsvPreset>(docs.csvPresets),
-  });
-}
-
-function orderedDocs(items: Array<{ id: string }>, stored?: StoredDocs): StoredDocs {
-  const orders = planOrder(items.map((item) => item.id), (id) => stored?.get(id)?.[ORDER_FIELD]);
-  return new Map(items.map((item, index) => {
-    const next = cleanForFirestore({ ...item, [ORDER_FIELD]: orders[index] });
-    const current = stored?.get(item.id);
-    return [item.id, current && sameDocument(current, next) ? current : next];
-  }));
-}
-
-/** Settlement documents are immutable ledger evidence: only missing ids may be appended. */
-function settlementDocs(items: Settlement[], stored?: StoredDocs): StoredDocs {
-  const next: StoredDocs = new Map(stored);
-  items.forEach((item, order) => {
-    if (!next.has(item.id)) next.set(item.id, cleanForFirestore({ ...item, [ORDER_FIELD]: order }));
-  });
-  return next;
-}
-
-function keyedDocs<T>(items: T[], idOf: (item: T) => string, stored?: StoredDocs): StoredDocs {
-  return new Map(items.map((item) => {
-    const id = idOf(item);
-    const next = cleanForFirestore(item);
-    const current = stored?.get(id);
-    return [id, current && sameDocument(withoutWriteMetadata(current), withoutWriteMetadata(next)) ? current : next];
-  }));
-}
-
-/** Every document the household should hold. A document that is unchanged is the stored one itself. */
-function householdDocs(cloud: CloudCollections, stored?: HouseholdDocs): HouseholdDocs {
-  return {
-    transactions: orderedDocs(cloud.transactions, stored?.transactions),
-    sharedContributions: orderedDocs(cloud.sharedContributions, stored?.sharedContributions),
-    settlements: settlementDocs(cloud.settlements, stored?.settlements),
-    accounts: orderedDocs(cloud.accounts, stored?.accounts),
-    fixedCosts: orderedDocs(cloud.fixedCosts, stored?.fixedCosts),
-    assetHoldings: orderedDocs(cloud.assetHoldings, stored?.assetHoldings),
-    incomeReceipts: orderedDocs(cloud.incomeReceipts, stored?.incomeReceipts),
-    efficiencyPlans: orderedDocs(cloud.efficiencyPlans, stored?.efficiencyPlans),
-    members: orderedDocs(cloud.members, stored?.members),
-    customCategories: orderedDocs(cloud.customCategories, stored?.customCategories),
-    counterparties: orderedDocs(cloud.counterparties, stored?.counterparties),
-    merchantRules: keyedDocs(cloud.merchantRules, (item) => safeDocId("rule", item.key), stored?.merchantRules),
-    csvPresets: keyedDocs(cloud.csvPresets, (item) => safeDocId("csv", item.signature), stored?.csvPresets),
-  };
-}
-
-function changedDocs(stored: HouseholdDocs, next: HouseholdDocs): DocumentChange[] {
-  return SNAPSHOT_DATA_COLLECTIONS.flatMap((name): DocumentChange[] => [
-    ...[...stored[name].keys()].filter((id) => !next[name].has(id)).map((id) => ({ name, id, next: null })),
-    ...[...next[name]].filter(([id, data]) => stored[name].get(id) !== data).map(([id, data]) => ({ name, id, next: data })),
-  ]);
-}
-
-/** A change log entry this version understands: a known collection and one document id. */
-function isDocumentPath(path: string): boolean {
-  const [name, id, ...rest] = path.split("/");
-  return Boolean(id) && rest.length === 0 && (SNAPSHOT_DATA_COLLECTIONS as readonly string[]).includes(name!);
-}
-
-function documentCount(docs: HouseholdDocs): number {
-  return SNAPSHOT_DATA_COLLECTIONS.reduce((total, name) => total + docs[name].size, 0);
 }
 
 export async function loadUserHouseholds(db: Firestore, uid: string): Promise<UserHouseholdLink[]> {
@@ -493,9 +372,11 @@ export async function leaveFirestoreHousehold(
 
 export class FirestoreHouseholdRepository implements DataRepository {
   readonly mode = "cloud" as const;
-  private activeRevision = "";
-  private loadedManifestVersion = "";
+  /** The newest state of the cloud this device has seen. */
   private confirmed: ConfirmedHousehold | null = null;
+  /** What the page was given or saved, and the state of the cloud it belongs to. */
+  private readonly states = new WeakMap<AppData, ConfirmedHousehold>();
+  private shown: AppData | null = null;
   /** The save the packed copy holds, as far as this device knows. */
   private packedVersion = "";
   private packFailed = false;
@@ -542,6 +423,41 @@ export class FirestoreHouseholdRepository implements DataRepository {
     return this.inTurn(() => this.loadCurrent());
   }
 
+  private confirm(next: ConfirmedHousehold, data = appDataFromDocs(next.settings, next.docs)): AppData {
+    this.states.set(data, next);
+    this.confirmed = next;
+    this.shown = data;
+    return data;
+  }
+
+  /** Put an edit that started from `basis` together with the newest state of the cloud. Nothing is sent. */
+  combine(mine: AppData, basis: AppData): CombinedHousehold {
+    const { confirmed, shown } = this;
+    if (!confirmed || !shown) return { ours: mine, theirs: basis, clashes: [], basis };
+    if (mine === basis) return { ours: shown, theirs: shown, clashes: [], basis: shown };
+    const before = this.states.get(basis);
+    if (!before) throw new Error("This edit does not belong to the open household.");
+    if (before === confirmed) return { ours: mine, theirs: shown, clashes: [], basis: shown };
+    return { ...combineEdits(mine, basis, before, confirmed), basis: shown };
+  }
+
+  /** The state behind `basis` as plain JSON, for a copy kept on this device. */
+  stateOf(basis: AppData): StoredHousehold | null {
+    const state = this.states.get(basis);
+    if (!state) return null;
+    const docs = Object.fromEntries(SNAPSHOT_DATA_COLLECTIONS.map((name) => [name, [...state.docs[name]]]));
+    return { ...state, docs: docs as StoredHousehold["docs"], packed: this.packedVersion };
+  }
+
+  /** Carry on from a copy kept on this device, exactly where that device left off. */
+  restore({ packed, docs, ...stored }: StoredHousehold): AppData {
+    this.packedVersion = packed;
+    return this.confirm({
+      ...stored,
+      docs: Object.fromEntries(SNAPSHOT_DATA_COLLECTIONS.map((name) => [name, new Map(docs[name])])) as HouseholdDocs,
+    });
+  }
+
   private async loadCurrent(): Promise<AppData> {
     const manifestSnapshot = await getDoc(snapshotManifestRef(this.db, this.householdId));
     if (manifestSnapshot.exists()) {
@@ -552,9 +468,8 @@ export class FirestoreHouseholdRepository implements DataRepository {
       return await this.catchUp(manifest) ?? await this.loadRevision(manifest, manifest.activeRevision);
     }
 
-    this.activeRevision = "";
-    this.loadedManifestVersion = "";
     this.confirmed = null;
+    this.shown = null;
     return loadLegacyManifestlessHousehold(
       async () => {
         const settings = await getDoc(settingsRef(this.db, this.householdId));
@@ -578,7 +493,6 @@ export class FirestoreHouseholdRepository implements DataRepository {
   /** The packed copy plus whatever changed since it was made, or null when it cannot be trusted to be complete. */
   private async loadPacked(manifest: Partial<CloudSnapshotManifest>, revision: string): Promise<AppData | null> {
     if (!canPack()) return null;
-    const before = { revision: this.activeRevision, version: this.loadedManifestVersion, confirmed: this.confirmed, packed: this.packedVersion };
     try {
       const stored = await getDocs(snapshotCollection(this.db, this.householdId, revision, PACK_COLLECTION));
       if (!stored.docs.length) return null;
@@ -592,31 +506,29 @@ export class FirestoreHouseholdRepository implements DataRepository {
         readCollection(snapshotCollection(this.db, this.householdId, revision, "settlements")),
       ]);
       if (!settings.exists()) return null;
-      this.activeRevision = revision;
-      this.loadedManifestVersion = packed.version;
-      this.packedVersion = packed.version;
-      this.confirmed = {
+      const copy: ConfirmedHousehold = {
+        revision,
+        version: packed.version,
         settings: settings.data() as CloudSettings,
         docs: { ...packed.docs, settlements } as HouseholdDocs,
         changes: readChanges(manifest.changes),
       };
-      const data = await this.catchUp(manifest);
-      if (data) return data;
-      // Another device may have packed a save newer than the marker this load began with.
-      const latest = await getDoc(snapshotManifestRef(this.db, this.householdId));
-      const newer = (latest.data() ?? {}) as Partial<CloudSnapshotManifest>;
-      this.confirmed.changes = readChanges(newer.changes);
-      const caughtUp = await this.catchUp(newer);
-      if (caughtUp) return caughtUp;
+      let next = await this.advance(copy, manifest);
+      if (!next) {
+        // Another device may have packed a save newer than the marker this load began with.
+        const latest = await getDoc(snapshotManifestRef(this.db, this.householdId));
+        const newer = (latest.data() ?? {}) as Partial<CloudSnapshotManifest>;
+        next = await this.advance({ ...copy, changes: readChanges(newer.changes) }, newer);
+      }
+      if (!next) return null;
+      const data = this.confirm(next);
+      this.packedVersion = packed.version;
+      return data;
     } catch (error) {
       // The documents are still there to read one by one, which also reports a real refusal.
       reportDiagnostic("snapshot-pack-read", error);
+      return null;
     }
-    this.activeRevision = before.revision;
-    this.loadedManifestVersion = before.version;
-    this.confirmed = before.confirmed;
-    this.packedVersion = before.packed;
-    return null;
   }
 
   /** One Firestore read for every document in the household. */
@@ -625,10 +537,7 @@ export class FirestoreHouseholdRepository implements DataRepository {
     if (!revisionSnapshot.exists()) throw new Error("The active household snapshot is incomplete.");
     const settings = revisionSnapshot.data() as CloudSettings;
     const docs = await this.readDocs((name) => snapshotCollection(this.db, this.householdId, revision, name));
-    const data = appDataFromDocs(settings, docs);
-    this.activeRevision = revision;
-    this.loadedManifestVersion = manifestVersion(manifest);
-    this.confirmed = { settings, docs, changes: readChanges(manifest.changes) };
+    const data = this.confirm({ revision, version: manifestVersion(manifest), settings, docs, changes: readChanges(manifest.changes) });
     this.packedVersion = "";
     return data;
   }
@@ -636,8 +545,8 @@ export class FirestoreHouseholdRepository implements DataRepository {
   /** What opening would have to fetch on top of the packed copy this device knows about. */
   private packDebt(confirmed: ConfirmedHousehold): PackDebt | null {
     if (!this.packedVersion) return null;
-    if (this.packedVersion === this.loadedManifestVersion) return { docs: 0, saves: 0 };
-    const docs = changesSince(confirmed.changes, this.packedVersion, this.loadedManifestVersion);
+    if (this.packedVersion === confirmed.version) return { docs: 0, saves: 0 };
+    const docs = changesSince(confirmed.changes, this.packedVersion, confirmed.version);
     if (!docs) return null;
     return {
       docs: docs.length,
@@ -655,10 +564,11 @@ export class FirestoreHouseholdRepository implements DataRepository {
 
   private async repack(): Promise<void> {
     const copy = await this.inTurn(async () => {
-      const { confirmed, activeRevision: revision, loadedManifestVersion: version } = this;
-      if (!confirmed || !revision || this.packFailed || !canPack()) return null;
+      const { confirmed } = this;
+      if (!confirmed || this.packFailed || !canPack()) return null;
       if (!shouldRepack(documentCount(confirmed.docs), this.packDebt(confirmed))) return null;
       const docs = Object.fromEntries(PACKED_COLLECTIONS.map((name) => [name, confirmed.docs[name]]));
+      const { revision, version } = confirmed;
       return { revision, version, parts: await packDocs(docs, version) };
     });
     if (!copy) return;
@@ -675,28 +585,34 @@ export class FirestoreHouseholdRepository implements DataRepository {
     this.packedVersion = copy.version;
   }
 
-  /**
-   * Bring the confirmed copy up to `manifest` by reading only the documents its
-   * change log names. Null means the log cannot vouch for every change since the
-   * copy was made, so the caller has to read the whole revision.
-   */
+  /** Bring the confirmed copy up to `manifest`, or null when the whole revision has to be read. */
   private async catchUp(manifest: Partial<CloudSnapshotManifest>): Promise<AppData | null> {
     const { confirmed } = this;
-    if (!confirmed || manifest.activeRevision !== this.activeRevision) return null;
-    const version = manifestVersion(manifest);
-    if (version === this.loadedManifestVersion) return appDataFromDocs(confirmed.settings, confirmed.docs);
-    const changes = readChanges(manifest.changes);
-    const paths = changesSince(changes, this.loadedManifestVersion, version);
-    if (!paths || paths.length >= documentCount(confirmed.docs) || !paths.every(isDocumentPath)) return null;
+    const next = confirmed && await this.advance(confirmed, manifest);
+    if (!next) return null;
+    return next === confirmed && this.shown ? this.shown : this.confirm(next);
+  }
 
-    const root = snapshotRef(this.db, this.householdId, this.activeRevision);
+  /**
+   * `from` brought up to `manifest` by reading only the documents its change log
+   * names. Null means the log cannot vouch for every change since `from` was made.
+   */
+  private async advance(from: ConfirmedHousehold, manifest: Partial<CloudSnapshotManifest>): Promise<ConfirmedHousehold | null> {
+    if (manifest.activeRevision !== from.revision) return null;
+    const version = manifestVersion(manifest);
+    if (version === from.version) return from;
+    const changes = readChanges(manifest.changes);
+    const paths = changesSince(changes, from.version, version);
+    if (!paths || paths.length >= documentCount(from.docs) || !paths.every(isDocumentPath)) return null;
+
+    const root = snapshotRef(this.db, this.householdId, from.revision);
     const [settings, ...changed] = await Promise.all([
       getDoc(root),
       ...paths.map((path) => getDoc(doc(root, path))),
     ]);
     if (!settings!.exists()) return null;
     const docs = Object.fromEntries(
-      SNAPSHOT_DATA_COLLECTIONS.map((name) => [name, new Map(confirmed.docs[name])]),
+      SNAPSHOT_DATA_COLLECTIONS.map((name) => [name, new Map(from.docs[name])]),
     ) as HouseholdDocs;
     for (const [index, path] of paths.entries()) {
       const [name, id] = path.split("/") as [DataCollection, string];
@@ -704,54 +620,56 @@ export class FirestoreHouseholdRepository implements DataRepository {
       if (snapshot.exists()) docs[name].set(id, snapshot.data()!);
       else docs[name].delete(id);
     }
-    const next = { settings: settings!.data() as CloudSettings, docs, changes };
-    const data = appDataFromDocs(next.settings, docs);
-    this.confirmed = next;
-    this.loadedManifestVersion = version;
-    return data;
+    return { revision: from.revision, version, settings: settings!.data() as CloudSettings, docs, changes };
   }
 
   /** Write only if no other device has saved since this copy was confirmed. */
   private async commitAgainstLoadedManifest(
     applyWrites: (transaction: FirestoreTransaction) => void,
-    conflictMessage = "This household changed on another device. Reload before saving your edit.",
+    conflictMessage = EDIT_REFUSED,
   ): Promise<void> {
-    const expectedRevision = this.activeRevision;
-    const expectedVersion = this.loadedManifestVersion;
+    const expected = this.confirmed;
     await runTransaction(this.db, async (transaction) => {
       const currentSnapshot = await transaction.get(snapshotManifestRef(this.db, this.householdId));
       const current = currentSnapshot.exists() ? currentSnapshot.data() as Partial<CloudSnapshotManifest> : null;
-      const unchanged = expectedRevision
-        ? current?.activeRevision === expectedRevision && manifestVersion(current ?? {}) === expectedVersion
+      const unchanged = expected
+        ? current?.activeRevision === expected.revision && manifestVersion(current ?? {}) === expected.version
         : current === null;
       if (!unchanged) throw new Error(conflictMessage);
       applyWrites(transaction);
     });
   }
 
-  save(data: AppData): Promise<void> {
-    return this.inTurn(() => this.saveCurrent(data));
+  /**
+   * `basis` is the copy the edit started from. If this device has since learned of a
+   * newer one, writing the edit as it stands would undo what that newer copy added.
+   */
+  save(data: AppData, basis?: AppData): Promise<void> {
+    return this.inTurn(async () => {
+      if (basis && (this.states.get(basis) ?? null) !== this.confirmed) throw new Error(EDIT_REFUSED);
+      await this.saveCurrent(data);
+    });
   }
 
   private async saveCurrent(data: AppData): Promise<void> {
     const now = new Date().toISOString();
     const cloud = appDataToCloudCollections(data, this.uid, now);
     const { confirmed } = this;
-    if (!this.activeRevision || !confirmed) {
-      await this.publishFullSnapshot(cloud, now);
+    if (!confirmed) {
+      await this.publishFullSnapshot(data, cloud, now);
       return;
     }
 
     const docs = householdDocs(cloud, confirmed.docs);
     const changed = changedDocs(confirmed.docs, docs);
     if (changed.length + 2 > BATCH_LIMIT) {
-      await this.publishFullSnapshot(cloud, now);
+      await this.publishFullSnapshot(data, cloud, now);
       return;
     }
 
-    const root = snapshotRef(this.db, this.householdId, this.activeRevision);
+    const root = snapshotRef(this.db, this.householdId, confirmed.revision);
     const settings = cleanForFirestore(cloud.settings) as CloudSettings;
-    const manifest = this.nextManifest(changed.map(({ name, id }) => `${name}/${id}`), now);
+    const manifest = this.nextManifest(confirmed, changed.map(({ name, id }) => `${name}/${id}`), now);
     await this.commitAgainstLoadedManifest((transaction) => {
       for (const { name, id, next } of changed) {
         const ref = doc(root, name, id);
@@ -761,20 +679,19 @@ export class FirestoreHouseholdRepository implements DataRepository {
       transaction.set(root, settings);
       transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(manifest));
     });
-    this.loadedManifestVersion = manifest.versionToken;
-    this.confirmed = { settings, docs, changes: manifest.changes ?? [] };
+    this.confirm({ revision: confirmed.revision, version: manifest.versionToken, settings, docs, changes: manifest.changes ?? [] }, data);
     this.repackLater();
   }
 
   /** The manifest for one more save on the active revision, naming the documents it touched. */
-  private nextManifest(docs: string[], now?: string): CloudSnapshotManifest {
-    const manifest = createCloudSnapshotManifest(this.activeRevision, makeRevision(), this.uid, now);
-    const change: CloudChange = { from: this.loadedManifestVersion, to: manifest.versionToken, docs };
-    return { ...manifest, changes: appendChange(this.confirmed?.changes ?? [], change) };
+  private nextManifest(confirmed: ConfirmedHousehold, docs: string[], now?: string): CloudSnapshotManifest {
+    const manifest = createCloudSnapshotManifest(confirmed.revision, makeRevision(), this.uid, now);
+    const change: CloudChange = { from: confirmed.version, to: manifest.versionToken, docs };
+    return { ...manifest, changes: appendChange(confirmed.changes, change) };
   }
 
-  private async publishFullSnapshot(cloud: CloudCollections, now: string): Promise<void> {
-    const supersededRevision = this.activeRevision;
+  private async publishFullSnapshot(data: AppData, cloud: CloudCollections, now: string): Promise<void> {
+    const supersededRevision = this.confirmed?.revision ?? "";
     const revision = makeRevision();
     const settings = cleanForFirestore(cloud.settings) as CloudSettings;
     const docs = householdDocs(cloud);
@@ -790,9 +707,7 @@ export class FirestoreHouseholdRepository implements DataRepository {
     await this.commitAgainstLoadedManifest((transaction) => {
       transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(manifest));
     });
-    this.activeRevision = revision;
-    this.loadedManifestVersion = manifest.versionToken;
-    this.confirmed = { settings, docs, changes: [] };
+    this.confirm({ revision, version: manifest.versionToken, settings, docs, changes: [] }, data);
     this.packedVersion = "";
     this.repackLater();
     // Best-effort GC of obsolete/abandoned revisions. Awaited so it is
@@ -801,12 +716,12 @@ export class FirestoreHouseholdRepository implements DataRepository {
       .catch((error) => reportDiagnostic("snapshot-cleanup", error));
   }
 
-  /** Append one settlement without rewriting transactions or any existing settlement. */
-  appendSettlement(record: Settlement): Promise<void> {
+  /** Append one settlement without rewriting transactions or any existing settlement. Resolves to the household with it. */
+  appendSettlement(record: Settlement): Promise<AppData> {
     return this.inTurn(() => this.appendSettlementNow(record));
   }
 
-  private async appendSettlementNow(record: Settlement): Promise<void> {
+  private async appendSettlementNow(record: Settlement): Promise<AppData> {
     if (record.householdId !== this.householdId || record.settledByUid !== this.uid) {
       throw new Error("That settlement does not belong to the active household user.");
     }
@@ -815,25 +730,25 @@ export class FirestoreHouseholdRepository implements DataRepository {
       [ORDER_FIELD]: Number.isFinite(Date.parse(record.settledAt)) ? Date.parse(record.settledAt) : Date.now(),
     });
     const { confirmed } = this;
-    if (!this.activeRevision || !confirmed) {
+    if (!confirmed) {
       await setDoc(doc(householdCollection(this.db, this.householdId, "settlements"), record.id), next);
-      return;
+      return this.loadCurrent();
     }
 
-    const manifest = this.nextManifest([`settlements/${record.id}`]);
+    const manifest = this.nextManifest(confirmed, [`settlements/${record.id}`]);
     await this.commitAgainstLoadedManifest((transaction) => {
       transaction.set(
-        doc(snapshotCollection(this.db, this.householdId, this.activeRevision, "settlements"), record.id),
+        doc(snapshotCollection(this.db, this.householdId, confirmed.revision, "settlements"), record.id),
         next,
       );
       transaction.set(snapshotManifestRef(this.db, this.householdId), cleanForFirestore(manifest));
-    }, "This household changed on another device. Reload before saving the settlement.");
-    this.loadedManifestVersion = manifest.versionToken;
-    this.confirmed = {
-      settings: confirmed.settings,
+    }, `This household ${CHANGED_ELSEWHERE}. Reload before saving the settlement.`);
+    return this.confirm({
+      ...confirmed,
+      version: manifest.versionToken,
       docs: { ...confirmed.docs, settlements: new Map(confirmed.docs.settlements).set(record.id, next) },
       changes: manifest.changes ?? [],
-    };
+    });
   }
 
   /** Delete every obsolete revision root and its subcollections, keeping `keep`. */
@@ -872,7 +787,10 @@ export class FirestoreHouseholdRepository implements DataRepository {
     let firstSnapshot = true;
     const unsubscribe = onSnapshot(
       snapshotManifestRef(this.db, this.householdId),
+      // Also told when the connection drops or returns, not only when the household changes.
+      { includeMetadataChanges: true },
       (snapshot) => {
+        options.onReach?.(!snapshot.metadata.fromCache);
         if (!snapshot.exists()) return;
         const manifest = snapshot.data() as Partial<CloudSnapshotManifest>;
         const wanted = firstSnapshot && !options.skipInitial;
@@ -880,13 +798,13 @@ export class FirestoreHouseholdRepository implements DataRepository {
         // Waiting for a turn lets our own save finish first, so its echo is
         // recognised here instead of reloading what we just wrote.
         this.inTurn(async () => {
-          if (!active || (!wanted && manifestVersion(manifest) === this.loadedManifestVersion)) return null;
+          if (!active || (!wanted && manifestVersion(manifest) === this.confirmed?.version)) return null;
           return await this.catchUp(manifest) ?? this.loadCurrent();
         })
           .then((data) => active && data && onData(data))
-          .catch((error) => active && onError((error as Error).message));
+          .catch((error) => active && onError(failureText(error)));
       },
-      (error) => active && onError(error.message),
+      (error) => active && onError(failureText(error)),
     );
     return () => {
       active = false;

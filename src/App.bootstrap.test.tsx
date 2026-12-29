@@ -24,12 +24,26 @@ const bootstrap = vi.hoisted(() => ({
   parse: vi.fn(),
   deviceCheckRefused: vi.fn(),
   reloadPage: vi.fn(),
+  signOutUser: vi.fn(),
+  copy: {
+    /** What opens the copy on this device, or null when there is none. */
+    lock: null as string | null,
+    unlock: vi.fn(), forget: vi.fn(), write: vi.fn(), close: vi.fn(), erase: vi.fn(),
+  },
 }));
 
 vi.mock("./auth/authStore", async () => {
   const actual = await vi.importActual<typeof import("./auth/authStore")>("./auth/authStore");
-  return { ...actual, useAuthState: () => bootstrap.authState as AuthState };
+  return { ...actual, useAuthState: () => bootstrap.authState as AuthState, signOutUser: bootstrap.signOutUser };
 });
+
+vi.mock("./storage/deviceCopy", () => ({
+  DeviceCopy: {
+    find: () => Promise.resolve(bootstrap.copy.lock),
+    unlock: bootstrap.copy.unlock,
+    forget: bootstrap.copy.forget,
+  },
+}));
 
 vi.mock("./firebase/client", async () => {
   const actual = await vi.importActual<typeof import("./firebase/client")>("./firebase/client");
@@ -55,6 +69,10 @@ vi.mock("./household/firestoreRepository", async () => {
       load = bootstrap.repositoryLoad;
       save = bootstrap.repositorySave;
       subscribe = bootstrap.repositorySubscribe;
+      restore = (base: { data: AppData }) => base.data;
+      stateOf = (data: AppData) => ({ data });
+      combine = (mine: AppData, basis: AppData) => ({ ours: mine, theirs: mine, clashes: [], basis });
+      loadMonthlyCloses = () => Promise.resolve([]);
     },
   };
 });
@@ -155,7 +173,10 @@ describe("signed-in startup bootstrap", () => {
     bootstrap.authState = signedIn;
     bootstrap.deviceCheckRefused.mockResolvedValue(false);
     bootstrap.saveUserProfile.mockResolvedValue(undefined);
-    bootstrap.repositorySave.mockResolvedValue(undefined);
+    bootstrap.repositorySave.mockReset().mockResolvedValue(undefined);
+    bootstrap.signOutUser.mockResolvedValue(undefined);
+    bootstrap.copy.lock = null;
+    for (const name of ["forget", "write", "erase"] as const) bootstrap.copy[name].mockResolvedValue(undefined);
     bootstrap.repositorySubscribe.mockReturnValue(() => undefined);
     vi.spyOn(console, "table").mockImplementation(() => undefined);
     container = document.createElement("div");
@@ -211,7 +232,7 @@ describe("signed-in startup bootstrap", () => {
     });
     expect(button(container, "Balance").getAttribute("aria-current")).toBe("page");
     expect(bootstrap.saveUserProfile).not.toHaveBeenCalled();
-    expect(bootstrap.repositorySubscribe).toHaveBeenCalledWith(expect.any(Function), expect.any(Function), { skipInitial: true });
+    expect(bootstrap.repositorySubscribe).toHaveBeenCalledWith(expect.any(Function), expect.any(Function), expect.objectContaining({ skipInitial: true }));
   });
 
   it("pushes into The Books and returns cleanly through primary navigation", async () => {
@@ -263,7 +284,7 @@ describe("signed-in startup bootstrap", () => {
 
   it("offers a retry and completes startup after a transient profile failure", async () => {
     bootstrap.loadUserProfile
-      .mockRejectedValueOnce(new Error("profile unavailable"))
+      .mockRejectedValueOnce(new Error("the profile was not readable"))
       .mockResolvedValueOnce(profile);
     bootstrap.loadUserHouseholds.mockResolvedValue([]);
     bootstrap.loadHouseholdMeta.mockResolvedValue(meta);
@@ -271,7 +292,7 @@ describe("signed-in startup bootstrap", () => {
 
     await act(async () => root.render(<App />));
     expect(container.textContent).toContain("We couldn’t open this household");
-    expect(container.textContent).toContain("profile unavailable");
+    expect(container.textContent).toContain("the profile was not readable");
 
     await act(async () => button(container, "Retry household load").click());
     await vi.waitFor(() => expect(button(container, "Balance").getAttribute("aria-current")).toBe("page"));
@@ -580,5 +601,132 @@ describe("signed-in startup bootstrap", () => {
       // The same file later is a duplicate, not another question.
       expect(await run(request([file("dollars.html")]))).toMatchObject({ imported: 0, duplicates: 1, held: [] });
     });
+  });
+
+  describe("with a protected copy on this device", () => {
+    const { copy } = bootstrap;
+
+    /** Mizan opened from its copy, with an edit the cloud has not seen when `mine` is given. */
+    async function open(mine: AppData | null = null) {
+      copy.lock = "hello";
+      bootstrap.loadUserHouseholds.mockResolvedValue([]);
+      bootstrap.loadHouseholdMeta.mockResolvedValue(meta);
+      copy.unlock.mockResolvedValue({ copy, household: {
+        meta: { ...meta, inviteCode: "" }, monthlyCloses: [], profile, base: { data: householdData() }, mine, asOf: "2026-12-29T14:00:00.000Z",
+      } });
+      await act(async () => root.render(<App />));
+      await vi.waitFor(() => expect(button(container, "Balance").getAttribute("aria-current")).toBe("page"));
+    }
+    const edited = () => {
+      const data = householdData();
+      data.settings.members[0]!.name = "Ana edited away from the internet";
+      return data;
+    };
+
+    it("shows nothing and asks the cloud for nothing until it is unlocked", async () => {
+      copy.lock = "hello";
+      copy.unlock.mockRejectedValue(new Error("Mizan was not unlocked."));
+      await act(async () => root.render(<App />));
+      await vi.waitFor(() => expect(container.textContent).toContain("Mizan was not unlocked."));
+      expect(container.textContent).toContain("Mizan is locked");
+      expect(container.querySelector("nav")).toBeNull();
+      expect(bootstrap.loadUserProfile).not.toHaveBeenCalled();
+      expect(bootstrap.repositoryLoad).not.toHaveBeenCalled();
+      expect(bootstrap.repositorySubscribe).not.toHaveBeenCalled();
+    });
+
+    it("opens with the edits that never reached the cloud, and sends them", async () => {
+      await open(edited());
+      expect(currentModel().session.data.settings.members[0]!.name).toBe("Ana edited away from the internet");
+      expect(bootstrap.repositoryLoad).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(bootstrap.repositorySave).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+    });
+
+    it("erases the copy when signing out", async () => {
+      await open();
+      await act(async () => currentModel().session.handleSignOut());
+      expect(copy.erase).toHaveBeenCalledTimes(1);
+      expect(copy.erase.mock.invocationCallOrder[0]!).toBeLessThan(bootstrap.signOutUser.mock.invocationCallOrder[0]!);
+    });
+
+    it("refuses to sign out while an edit exists only here", async () => {
+      bootstrap.repositorySave.mockRejectedValue(Object.assign(new Error("Connection failed."), { code: "unavailable" }));
+      await open(edited());
+      await act(async () => currentModel().session.handleSignOut());
+      expect(container.textContent).toContain("Could not sign out because the latest household edit was not saved");
+      expect(copy.erase).not.toHaveBeenCalled();
+      expect(bootstrap.signOutUser).not.toHaveBeenCalled();
+    });
+
+    it("erases the copy when someone's access to the household is removed", async () => {
+      await open();
+      const onError = bootstrap.repositorySubscribe.mock.lastCall![1] as (message: string) => void;
+      await act(async () => onError("Missing or insufficient permissions."));
+      await vi.waitFor(() => expect(copy.erase).toHaveBeenCalledTimes(1));
+      expect(container.textContent).not.toContain("Ana household");
+    });
+
+    it("keeps the copy, locked, when Google signs the person out by itself", async () => {
+      await open(edited());
+      bootstrap.authState = { status: "signed-out", user: null, error: "" };
+      await act(async () => root.render(<App key="signed-out" />));
+      expect(copy.erase).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain("Ana edited");
+    });
+
+    it("locks after ten minutes unused, storing the page first", async () => {
+      await open();
+      const stored = copy.write.mock.calls.length;
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(Date.now() + 9 * 60_000);
+        await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+        expect(bootstrap.reloadPage).not.toHaveBeenCalled();
+        vi.setSystemTime(Date.now() + 2 * 60_000);
+        await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+        await vi.waitFor(() => expect(bootstrap.reloadPage).toHaveBeenCalledTimes(1));
+        expect(copy.write.mock.calls.length).toBeGreaterThan(stored);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays open past ten minutes when the only copy of an edit could not be stored", async () => {
+      bootstrap.repositorySave.mockRejectedValue(Object.assign(new Error("Connection failed."), { code: "unavailable" }));
+      await open(edited());
+      copy.write.mockRejectedValue(new Error("The disk is full."));
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(Date.now() + 11 * 60_000);
+        await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+        expect(bootstrap.reloadPage).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("removes a copy nobody can open and signs out, without going round the lock", async () => {
+      copy.lock = "words";
+      await act(async () => root.render(<App />));
+      await vi.waitFor(() => expect(container.textContent).toContain("Mizan is locked"));
+      await act(async () => button(container, "Can’t unlock?").click());
+      await act(async () => button(document.body, "Remove and sign out").click());
+      expect(copy.forget).toHaveBeenCalledWith("user-1");
+      expect(bootstrap.signOutUser).toHaveBeenCalledTimes(1);
+      expect(bootstrap.repositoryLoad).not.toHaveBeenCalled();
+    });
+  });
+
+  it("says there is no internet without a copy, and opens by itself once it is back", async () => {
+    bootstrap.loadUserProfile.mockResolvedValue(profile);
+    bootstrap.loadUserHouseholds.mockResolvedValue([]);
+    bootstrap.loadHouseholdMeta.mockResolvedValue(meta);
+    bootstrap.repositoryLoad.mockResolvedValue(householdData());
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(container.textContent).toContain("No internet connection."));
+    online.mockReturnValue(true);
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await vi.waitFor(() => expect(button(container, "Balance").getAttribute("aria-current")).toBe("page"));
   });
 });

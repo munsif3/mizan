@@ -234,6 +234,8 @@
 
 .sync-chip.sync-error::before { background: var(--ql-danger); }
 
+.sync-chip.sync-offline::before { background: var(--ql-warning); }
+
 .modal-backdrop:has(.settings-layout) { padding: 16px; }
 
 .modal.wide:has(.settings-layout) { width: min(1080px, 100%); max-height: calc(100dvh - 48px); }

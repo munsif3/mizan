@@ -4,7 +4,7 @@
  * by switching on the kind instead of pattern-matching display strings.
  */
 
-type SyncKind = "idle" | "syncing" | "synced" | "conflict" | "error";
+type SyncKind = "idle" | "syncing" | "synced" | "offline" | "conflict" | "error";
 
 export interface SyncState {
   kind: SyncKind;
@@ -18,6 +18,8 @@ export const sync = {
   idle: (message: string): SyncState => ({ kind: "idle", message }),
   syncing: (message: string): SyncState => ({ kind: "syncing", message }),
   synced: (message: string): SyncState => ({ kind: "synced", message }),
+  /** The cloud is out of reach, and nothing is lost by it. */
+  offline: (message: string): SyncState => ({ kind: "offline", message }),
   conflict: (message: string): SyncState => ({ kind: "conflict", message }),
   error: (message: string): SyncState => ({ kind: "error", message }),
   unsaved: (message: string): SyncState => ({ kind: "error", message, unsaved: true }),
@@ -34,11 +36,22 @@ function allowanceReturnsAt(now: Date): string {
   return new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" }).format(back);
 }
 
+export const OFFLINE = "No internet connection.";
+
+const ALLOWANCE = /quota|resource.exhausted/i;
+/** Firestore's words for a request that never got an answer. "from server" is a read refused while offline. */
+const NO_ANSWER = /unavailable|offline|network|no internet|deadline|timed? ?out|from server|failed to fetch/i;
+
+/** True when trying again later can help, as opposed to a refusal. */
+export function cloudUnreachable(message: string): boolean {
+  return ALLOWANCE.test(message) || NO_ANSWER.test(message);
+}
+
 /** Say what a cloud failure means for the person, not what Firestore calls it. */
 export function cloudReason(message: string, now = new Date()): string {
-  return /quota|resource.exhausted/i.test(message)
-    ? `Today's free cloud allowance is used up. It starts again on ${allowanceReturnsAt(now)}.`
-    : message;
+  if (ALLOWANCE.test(message)) return `Today's free cloud allowance is used up. It starts again on ${allowanceReturnsAt(now)}.`;
+  if (NO_ANSWER.test(message)) return navigator.onLine ? "The cloud is not answering." : OFFLINE;
+  return message;
 }
 
 /** A conflict or failure the user should notice. */
@@ -57,6 +70,8 @@ export function syncChipLabel(state: SyncState): string {
       return "Synced";
     case "syncing":
       return "Syncing";
+    case "offline":
+      return "Offline";
     case "idle":
       return "Firestore";
   }
@@ -70,6 +85,7 @@ export function syncBadgeTone(state: SyncState): SyncTone {
     case "error":
     case "conflict":
       return "danger";
+    case "offline":
     case "syncing":
       return "warning";
     case "synced":
@@ -85,6 +101,8 @@ export function syncBadgeLabel(state: SyncState): string {
       return "Sync issue";
     case "conflict":
       return "Conflict";
+    case "offline":
+      return "Offline";
     case "syncing":
       return "Saving";
     case "synced":

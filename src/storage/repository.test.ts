@@ -44,30 +44,6 @@ describe("legacy local data migration helpers", () => {
 });
 
 describe("authoritative household writes", () => {
-  it("waits for an already-queued save before committing the destructive snapshot", async () => {
-    let finishPending!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finishPending = resolve;
-    });
-    const nextData = emptyData();
-    const repository: DataRepository = {
-      mode: "cloud",
-      load: vi.fn(),
-      save: vi.fn().mockResolvedValue(undefined),
-    };
-    const accept = vi.fn();
-
-    const write = saveAuthoritativeData(repository, pending, nextData, accept);
-    await Promise.resolve();
-    expect(repository.save).not.toHaveBeenCalled();
-
-    finishPending();
-    await write;
-
-    expect(repository.save).toHaveBeenCalledWith(nextData);
-    expect(accept).toHaveBeenCalledWith(nextData);
-  });
-
   it("restores the server snapshot and rethrows when the destructive save fails", async () => {
     const localData = emptyData();
     localData.transactions = [{
@@ -79,12 +55,13 @@ describe("authoritative household writes", () => {
     const failure = new Error("offline");
     const repository: DataRepository = {
       mode: "cloud",
+      combine: vi.fn(),
       load: vi.fn().mockResolvedValue(serverData),
       save: vi.fn().mockRejectedValue(failure),
     };
     const accept = vi.fn();
 
-    await expect(saveAuthoritativeData(repository, Promise.resolve(), localData, accept)).rejects.toBe(failure);
+    await expect(saveAuthoritativeData(repository, localData, accept)).rejects.toBe(failure);
     expect(repository.load).toHaveBeenCalledOnce();
     expect(accept).toHaveBeenCalledWith(serverData);
     expect(accept).not.toHaveBeenCalledWith(localData);

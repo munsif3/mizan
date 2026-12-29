@@ -6,13 +6,17 @@ import type { Transaction } from "../domain/types";
 import { emptyData } from "../storage/schema";
 import { ConflictRecoveryDialog } from "./ConflictRecoveryDialog";
 
-function withTransactions(count: number): ReturnType<typeof emptyData> {
-  const rows = Array.from({ length: count }, (_, index) => ({ id: `txn_${index}` }) as Transaction);
-  return { ...emptyData(), transactions: rows };
+function payment(id: string, patch: Partial<Transaction> = {}): Transaction {
+  return {
+    id, date: "2026-03-10", description: `SYNTHETIC ${id.toUpperCase()}`, amount: 1250, category: "uncategorized",
+    beneficiary: { type: "unassigned" }, account: "TEST 0001", note: "", source: "imported", direction: "debit", kind: "expense", ...patch,
+  };
 }
 
-function conflict(localCount: number, remoteCount: number): HouseholdConflict {
-  return { local: withTransactions(localCount), remote: withTransactions(remoteCount) };
+function conflict(mine: Transaction[], theirs: Transaction[]): HouseholdConflict {
+  const [local, remote] = [{ ...emptyData(), transactions: mine }, { ...emptyData(), transactions: theirs }];
+  const ids = [...new Set([...mine, ...theirs].map((item) => item.id))];
+  return { local, remote, basis: remote, records: ids.map((id) => ({ collection: "transactions" as const, id })) };
 }
 
 function button(container: HTMLElement, label: string): HTMLButtonElement {
@@ -38,39 +42,47 @@ describe("ConflictRecoveryDialog", () => {
     container = null;
   });
 
-  async function render(onResolve: (choice: "keep-local" | "keep-remote") => void) {
+  async function render(shown: HouseholdConflict, onResolve: (choice: "keep-local" | "keep-remote") => void = vi.fn()) {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => root?.render(<ConflictRecoveryDialog conflict={conflict(5, 8)} onResolve={onResolve} />));
+    await act(async () => root?.render(<ConflictRecoveryDialog conflict={shown} onResolve={onResolve} />));
     return container;
   }
 
-  it("shows both versions and routes each choice", async () => {
+  it("shows the payment and only what differs, and routes each choice", async () => {
     const onResolve = vi.fn();
-    const view = await render(onResolve);
+    const view = await render(conflict([payment("a", { category: "food" })], [payment("a", { category: "dining" })]), onResolve);
+    expect(view.textContent).toContain("The same payment was changed twice");
+    const [entry] = view.querySelectorAll(".conflict-list li");
+    expect(entry?.textContent).toMatch(/^SYNTHETIC AYours [^,]+Other device [^,]+$/);
+    expect(entry?.textContent).not.toContain("1,250");
 
-    expect(view.textContent).toContain("5 transactions");
-    expect(view.textContent).toContain("8 transactions");
-
-    await act(async () => button(view, "Keep my changes").click());
-    expect(onResolve).toHaveBeenCalledWith("keep-local");
-
-    await act(async () => button(view, "Use the latest version").click());
-    expect(onResolve).toHaveBeenCalledWith("keep-remote");
+    await act(async () => button(view, "Keep mine").click());
+    expect(onResolve).toHaveBeenLastCalledWith("keep-local");
+    await act(async () => button(view, "Use the other device’s").click());
+    expect(onResolve).toHaveBeenLastCalledWith("keep-remote");
   });
 
-  it("keeps the latest version as the non-destructive default on Escape", async () => {
+  it("says when one side deleted it", async () => {
+    const view = await render(conflict([], [payment("a", { note: "for the wedding" })]));
+    expect(view.textContent).toContain("Yours Deleted");
+    expect(view.textContent).toContain("“for the wedding”");
+  });
+
+  it("keeps a long list short", async () => {
+    const many = (note: string) => Array.from({ length: 9 }, (_, index) => payment(`p${index}`, { note }));
+    const view = await render(conflict(many("x"), many("y")));
+    expect(view.textContent).toContain("9 payments were changed twice");
+    expect(view.textContent).toContain("and 5 more");
+  });
+
+  it("keeps what is already saved on Escape", async () => {
     const onResolve = vi.fn();
-    const view = await render(onResolve);
-
+    const view = await render(conflict([payment("a", { note: "x" })], [payment("a")]), onResolve);
     await act(async () => {
-      view.querySelector('[role="dialog"]')!.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-      );
+      view.querySelector('[role="dialog"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-
-    expect(onResolve).toHaveBeenCalledTimes(1);
-    expect(onResolve).toHaveBeenCalledWith("keep-remote");
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith("keep-remote");
   });
 });

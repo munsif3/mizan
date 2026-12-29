@@ -16,6 +16,7 @@ import { AccountRuleSettings } from "./settings/AccountRuleSettings";
 import { AssetSettings } from "./settings/AssetSettings";
 import { BudgetSettings } from "./settings/BudgetSettings";
 import { HouseholdSettings } from "./settings/HouseholdSettings";
+import { OfflineCopyCard, type OfflineCopyActions } from "./OfflineCopy";
 
 export interface SyncSettingsState {
   auth: AuthState;
@@ -60,6 +61,7 @@ type SettingsModalProps = {
   onPromoteOwner?: (uid: string, makePrimary?: boolean) => Promise<void>;
   onRevokeAccess?: (uid: string) => Promise<void>;
   onLeaveHousehold?: () => Promise<void>;
+  offlineCopy?: OfflineCopyActions;
   onExport: () => void;
   onImportBackup: (file: File) => void;
   hasLegacyBrowserData: boolean;
@@ -99,6 +101,7 @@ function useSettingsModel({
   onPromoteOwner = async () => undefined,
   onRevokeAccess = async () => undefined,
   onLeaveHousehold = async () => undefined,
+  offlineCopy,
   onExport,
   onImportBackup,
   hasLegacyBrowserData,
@@ -177,7 +180,7 @@ function useSettingsModel({
     onUpdateFixedCosts, onUpdateAssetHoldings, onUpdateAccounts, onUpsertRule, onDeleteRules, onUpdateCounterparties,
     onUpdateCustomCategories, sync, onSignIn, onSignOut, onCreateHousehold,
     onJoinHousehold, onSwitchHousehold, onRotateInvite, onLinkAccessMember, onPromoteOwner,
-    onRevokeAccess, onLeaveHousehold, onExport, onImportBackup,
+    onRevokeAccess, onLeaveHousehold, offlineCopy, onExport, onImportBackup,
     hasLegacyBrowserData, onClearData, canClearTransactions, hasTransactions,
     onClearTransactions, canResetHousehold, hasResettableData, onResetHousehold, onClose,
     importRef, activeTab, openTab, pendingDelete, setPendingDelete,
@@ -278,7 +281,7 @@ function SyncBackupSettings({ model }: { model: SettingsModel }) {
     onRotateInvite, onSwitchHousehold, onExport, importRef, hasLegacyBrowserData,
     requestDelete, onClearData, canClearTransactions, hasTransactions, onClearTransactions,
     canResetHousehold, hasResettableData, onResetHousehold, onImportBackup,
-    onLinkAccessMember, onPromoteOwner, onRevokeAccess, onLeaveHousehold, data,
+    onLinkAccessMember, onPromoteOwner, onRevokeAccess, onLeaveHousehold, offlineCopy, data,
   } = model;
   const currentUid = sync.auth.status === "signed-in" ? sync.auth.user.uid : "";
   const currentAccess = sync.household?.membersByUid[currentUid];
@@ -323,6 +326,8 @@ function SyncBackupSettings({ model }: { model: SettingsModel }) {
               </div>
             </div>
 
+            {sync.auth.status === "signed-in" && sync.household && offlineCopy && <OfflineCopyCard {...offlineCopy} />}
+
             {sync.auth.status === "signed-in" && (
               <>
                 <div className="sync-actions sync-main-actions">
@@ -332,7 +337,7 @@ function SyncBackupSettings({ model }: { model: SettingsModel }) {
                 {sync.household && (
                   <div className="invite-box">
                     <span className="soft-label">Invite code</span>
-                    <code>{sync.household.inviteCode}</code>
+                    <code>{sync.household.inviteCode || "Shown once Mizan is back online"}</code>
                     {canManageAccess && <Button variant="secondary" onClick={onRotateInvite}>Rotate invite code</Button>}
                   </div>
                 )}

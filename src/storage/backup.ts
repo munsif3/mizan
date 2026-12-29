@@ -1,6 +1,7 @@
 import type { AppData } from "../domain/types";
 import { assertBackupPlaintext, assertBackupText } from "../security/resourceLimits";
 import { migrate } from "./schema";
+import { base64ToBytes, bytesToBase64 } from "../security/bytes";
 
 const BACKUP_PRODUCT = "mizan";
 const PLAINTEXT_BACKUP_VERSION = 1;
@@ -55,22 +56,6 @@ function plaintextEnvelope(data: AppData, exportedAt = new Date().toISOString())
     exportedAt,
     appData: data,
   };
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
 }
 
 async function deriveBackupKey(password: string, salt: Uint8Array): Promise<CryptoKey> {

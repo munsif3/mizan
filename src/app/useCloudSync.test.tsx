@@ -18,11 +18,16 @@ function dataWith(id: string): AppData {
   return { ...emptyData(), transactions: [{ id } as Transaction] };
 }
 
-function fakeRepository(overrides: Partial<DataRepository>, hooks?: SubscribeHooks): DataRepository {
+/** Every household here is one record, so any newer cloud state clashes with an unsent edit. */
+function fakeRepository({ load, ...overrides }: Partial<DataRepository>, hooks?: SubscribeHooks): DataRepository {
+  let newest: AppData | null = null;
   return {
     mode: "cloud",
-    load: vi.fn().mockResolvedValue(emptyData()),
+    load: vi.fn(async () => (newest = await (load?.() ?? emptyData()))),
     save: vi.fn().mockResolvedValue(undefined),
+    combine: (mine: AppData, basis: AppData) => ({
+      ours: mine, theirs: newest ?? mine, basis: newest ?? basis, clashes: newest && mine !== basis ? [{ collection: "transactions", id: "x" }] : [],
+    }),
     subscribe: (onData, onError, _options?: RepositorySubscriptionOptions) => {
       if (hooks) {
         hooks.onData = onData;
@@ -57,6 +62,8 @@ function Harness({ repository }: { repository: DataRepository | null }) {
     setSyncStatus: (state) => syncStates.push(state),
     onAccessRemoved: () => { accessRemoved += 1; },
     checkDevice,
+    keep: async () => false,
+    onReached: () => undefined,
   });
   return null;
 }
@@ -191,6 +198,7 @@ describe("useCloudSync", () => {
 
     expect(api.conflict).toBeNull();
     expect(save).toHaveBeenCalledTimes(1); // only the original failed attempt
+    expect(syncStates.at(-1)?.kind).toBe("synced");
   });
 
   it("reports an autosave failure and saves the next edit after connectivity returns", async () => {
@@ -205,7 +213,7 @@ describe("useCloudSync", () => {
 
     expect(syncStates.at(-1)).toEqual({
       kind: "error",
-      message: "Save failed: network unavailable",
+      message: "Save failed: The cloud is not answering.",
       unsaved: true,
     });
 

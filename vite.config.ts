@@ -1,8 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { offlineFiles } from "./scripts/offline-files.mjs";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), offlineFiles()],
   build: {
     rolldownOptions: {
       output: {

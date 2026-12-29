@@ -36,6 +36,7 @@ import type { ManualEntry } from "../ui/ManualModal";
 import { AuthGate } from "../ui/AuthGate";
 import { Alert, Button, ConfirmDialog, IconButton, PageHeader, Skeleton } from "../ui/bits";
 import { ConflictRecoveryDialog } from "../ui/ConflictRecoveryDialog";
+import { LockScreen } from "../ui/OfflineCopy";
 import { CreateHouseholdDialog, JoinHouseholdDialog } from "../ui/HouseholdDialogs";
 import { isSyncProblem, syncChipLabel } from "./syncState";
 import { AppRail } from "../ui/AppRail";
@@ -225,7 +226,7 @@ function SettingsOverlays({ model }: { model: AppPresentationModel }) {
     auth, repository, data, setData, legacyPresent, householdMeta, availableHouseholds, syncStatus,
     clearActiveHouseholdTransactions, resetActiveHousehold, setHouseholdDialog,
     switchHousehold, rotateInvite, linkAccessMember, promoteOwner, revokeAccess, leaveHousehold,
-    handleSignIn, handleSignOut,
+    handleSignIn, handleSignOut, copyLock, turnOnCopy, turnOffCopy, lock,
   } = model.session;
   const {
     modal, setModal, pendingBackup, setPendingBackup,
@@ -276,6 +277,7 @@ function SettingsOverlays({ model }: { model: AppPresentationModel }) {
     onPromoteOwner: promoteOwner,
     onRevokeAccess: revokeAccess,
     onLeaveHousehold: leaveHousehold,
+    offlineCopy: { lock: copyLock, onTurnOn: turnOnCopy, onTurnOff: turnOffCopy, onLock: lock },
     onExport: exportBackup,
     onImportBackup: importBackup,
     hasLegacyBrowserData: legacyPresent,
@@ -463,7 +465,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
   const [closingMonth, setClosingMonth] = useState("");
   const {
     data, view, setView, setMonth, privacy, setPrivacy, theme, setTheme, ledgerFilters, setLedgerFilters,
-    notice, householdMeta, syncStatus, setData, auth, monthlyCloses, saveMonthlyClose, setMonthlyCloses, deviceRefused, reloadPage,
+    notice, householdMeta, syncStatus, saveNow, auth, monthlyCloses, saveMonthlyClose, setMonthlyCloses, deviceRefused, reloadPage,
   } = model.session;
   const {
     today, todayMonth, navigationMonths, currentMonth, summary, completedMonthSummaries, efficiency, queue, history, coverageRows, selectedMonthCompleteness, transferCandidates,
@@ -664,7 +666,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
               ) : (
                 <button
                   type="button"
-                  className={`sync-chip ${syncHasError ? "sync-error" : ""}`}
+                  className={`sync-chip ${syncHasError ? "sync-error" : syncStatus.kind === "offline" ? "sync-offline" : ""}`}
                   title={syncStatus.message}
                   onClick={() => openSettings({ tab: "sync", section: "access" })}
                 >
@@ -722,9 +724,10 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
         {syncStatus.unsaved && !deviceRefused && (
           <Alert tone="danger" live className="workspace-alert">
             Your last change is only on this page. {syncStatus.message}{" "}
-            <button type="button" className="link-button" onClick={() => setData((previous) => ({ ...previous }))}>Try saving again</button>
+            <button type="button" className="link-button" onClick={() => void saveNow()}>Try saving again</button>
           </Alert>
         )}
+        {syncStatus.kind === "offline" && <Alert live className="workspace-alert">{syncStatus.message}</Alert>}
         {notice && (
           <Alert tone={/failed|could not|error/i.test(notice) ? "danger" : "success"} live className="workspace-alert">
             {notice}
@@ -1087,12 +1090,14 @@ export function AppPresentation({ model }: { model: AppPresentationModel }) {
   const {
     auth, repository, data, notice, handleSignIn, conflict, resolveConflict,
     householdDialog, setHouseholdDialog, createHousehold, joinHousehold,
-    willMigrateLegacyData, householdNameSuggestion,
+    willMigrateLegacyData, householdNameSuggestion, bootstrapPhase, copyLock, unlock, abandonCopy,
   } = model.session;
   const content = auth.status !== "signed-in"
     ? <AuthGate auth={auth} notice={notice} onSignIn={handleSignIn} />
     : !repository
-      ? <HouseholdGate model={model} />
+      ? bootstrapPhase === "locked" && copyLock
+        ? <LockScreen lock={copyLock} onUnlock={unlock} onAbandon={abandonCopy} />
+        : <HouseholdGate model={model} />
       : !data.settings.members.length
         ? <OnboardingPresentation model={model} />
         : (
@@ -1105,7 +1110,7 @@ export function AppPresentation({ model }: { model: AppPresentationModel }) {
   return (
     <>
       {content}
-      {conflict && <ConflictRecoveryDialog conflict={conflict} onResolve={resolveConflict} />}
+      {conflict && <ConflictRecoveryDialog key={conflict.records.map(({ id }) => id).join()} conflict={conflict} onResolve={resolveConflict} />}
       {householdDialog === "create" && (
         <CreateHouseholdDialog
           suggestion={householdNameSuggestion}

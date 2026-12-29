@@ -1109,3 +1109,246 @@ test("fits every screen width with the phone's text enlarged", async ({ page }, 
   });
   expect(await overflowAt(page, 1)).not.toEqual([]);
 });
+
+test.describe("the offline copy", () => {
+  // Windows Hello and its kind refuse a bare IP address, so these open Mizan by name.
+  test.use({ baseURL: "http://localhost:5274" });
+  test.beforeEach(({ page: _page }, testInfo) => {
+    test.skip(!["desktop-light", "mobile-dark"].includes(testInfo.project.name), "One wide light screen and one narrow dark one.");
+  });
+
+  /** A narrow screen lists payments in place of the table, which stays in the page unseen. */
+  const shown = (page: Page, text: string) => page.getByText(text).filter({ visible: true }).first();
+  const CLOUD = /:(8280|9299)\//;
+  const cutOff = (page: Page) => page.route(CLOUD, (route) => route.abort("internetdisconnected"));
+  const reconnect = (page: Page) => page.unroute(CLOUD);
+
+  /** A computer whose own lock answers, without ever touching the real one this test runs on. */
+  async function withOwnLock(page: Page) {
+    const session = await page.context().newCDPSession(page);
+    await session.send("WebAuthn.enable");
+    await session.send("WebAuthn.addVirtualAuthenticator", { options: {
+      protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true,
+      hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true,
+    } });
+  }
+
+  /** The person closes the first prompt after the next load. */
+  const closeFirstPrompt = (page: Page) => page.addInitScript(() => {
+    const ask = navigator.credentials.get.bind(navigator.credentials);
+    navigator.credentials.get = (options) => {
+      if (sessionStorage.getItem("closed-once")) return ask(options);
+      sessionStorage.setItem("closed-once", "yes");
+      return Promise.reject(new DOMException("", "NotAllowedError"));
+    };
+  });
+
+  const withoutOwnLock = (page: Page) => page.addInitScript(() => {
+    PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(false);
+  });
+
+  async function openSyncSettings(page: Page): Promise<Locator> {
+    await activate(page.getByRole("button", { name: "Settings", exact: true }));
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    await expect(settings).toBeVisible();
+    await selectSettingsTab(settings, "sync", "Sync & backup");
+    return settings;
+  }
+
+  async function addPayment(page: Page, description: string, amount: string) {
+    await openView(page, "Ledger");
+    await activate(page.locator(".page-actions").getByRole("button", { name: "Add transaction" }));
+    const dialog = page.getByRole("dialog", { name: "Add transaction" });
+    await enterText(dialog.getByLabel("Date"), todayIso());
+    await enterText(dialog.getByLabel("Amount"), amount);
+    await enterText(dialog.getByLabel("Description"), description);
+    await chooseOption(dialog.getByLabel("Category"), { label: "Dining" });
+    await enterText(dialog.getByLabel("Account name"), "Cash Wallet");
+    await activate(dialog.getByRole("button", { name: "Add transaction", exact: true }));
+    await expect(dialog).toBeHidden();
+  }
+
+  async function categorize(page: Page, description: string, category: string) {
+    await openView(page, "Ledger");
+    const drawer = await openTransaction(page, description);
+    await chooseOption(drawer.getByLabel(`Category for ${description}`), category);
+    await activate(drawer.getByRole("button", { name: `Close ${description}` }));
+  }
+
+  async function signInAgain(page: Page, testInfo: TestInfo) {
+    await page.waitForFunction(() => "__mizanEmulatorSignIn" in globalThis);
+    await page.evaluate((email) =>
+      (globalThis as unknown as { __mizanEmulatorSignIn: (email: string) => Promise<void> }).__mizanEmulatorSignIn(email), testIdentity(testInfo));
+  }
+
+  /** Everything the browser has stored for Mizan, as text. */
+  const storedText = (page: Page) => page.evaluate(async () => {
+    const read = <T,>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const text: string[] = [JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage })];
+    for (const { name } of await indexedDB.databases()) {
+      const database = await read(indexedDB.open(name!));
+      for (const store of database.objectStoreNames) {
+        for (const value of await read(database.transaction(store).objectStore(store).getAll())) {
+          text.push(JSON.stringify(value, (_key, item: unknown) =>
+            (ArrayBuffer.isView(item) ? new TextDecoder("latin1").decode(item) : item)));
+        }
+      }
+      database.close();
+    }
+    return text.join("\n");
+  });
+
+  const offlineNote = (page: Page) => page.locator(".workspace-alert").filter({ hasText: "The cloud is not answering." });
+
+  test("opens, takes changes and survives a reload without the cloud, then catches up", async ({ page, browser }, testInfo) => {
+    await withOwnLock(page);
+    await setupSoloHousehold(page, testInfo);
+    await addPayment(page, "BEFORE THE TRIP", "111");
+    await waitForCloudSave(page);
+
+    let settings = await openSyncSettings(page);
+    const card = settings.locator("#settings-section-offline");
+    await expect(card).toContainText("Off on this device");
+    await activate(card.getByRole("button", { name: "Turn on" }));
+    await expect(card).toContainText("On, opens with");
+    await assertNoSeriousAxeViolations(page);
+    await card.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath("offline-copy-on.png") });
+    await activate(settings.getByRole("button", { name: "Close Settings" }));
+
+    await cutOff(page);
+    await closeFirstPrompt(page);
+    await page.reload();
+    const unlock = page.getByRole("button", { name: "Unlock", exact: true });
+    await expect(page.getByRole("heading", { name: "Mizan is locked" })).toBeVisible();
+    await expect(unlock).toBeEnabled({ timeout: 30_000 });
+    await expect(page.locator("body")).not.toContainText("BEFORE THE TRIP");
+    await assertNoSeriousAxeViolations(page);
+    await page.screenshot({ path: testInfo.outputPath("locked.png") });
+    await activate(unlock);
+
+    await openView(page, "Ledger");
+    await expect(shown(page, "BEFORE THE TRIP")).toBeVisible();
+    await expect(offlineNote(page)).toContainText("Showing your copy from", { timeout: 30_000 });
+    await addPayment(page, "WHILE AWAY", "222");
+    await expect(offlineNote(page)).toContainText("kept on this device", { timeout: 60_000 });
+    await assertNoSeriousAxeViolations(page);
+    await page.screenshot({ path: testInfo.outputPath("offline-with-a-change.png") });
+
+    const stored = await storedText(page);
+    expect(stored).toContain("wrapped");
+    for (const secret of ["BEFORE THE TRIP", "WHILE AWAY", "Cash Wallet", "Alex"]) expect(stored).not.toContain(secret);
+
+    // Opens by itself this time: the lock answers as soon as it is asked.
+    await page.reload();
+    await openView(page, "Ledger");
+    await expect(shown(page, "WHILE AWAY")).toBeVisible();
+
+    await reconnect(page);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(syncChip(page)).toHaveText("Synced", { timeout: 60_000 });
+    await expect(offlineNote(page)).toHaveCount(0);
+
+    const other = await browser.newContext({ baseURL: "http://127.0.0.1:5274" });
+    const elsewhere = await other.newPage();
+    await elsewhere.goto("/");
+    await signInAgain(elsewhere, testInfo);
+    await waitForWorkspace(elsewhere);
+    await openView(elsewhere, "Ledger");
+    await expect(shown(elsewhere, "WHILE AWAY")).toBeVisible();
+
+    // Now both change the same payment while apart, and each adds one of their own.
+    await cutOff(page);
+    await page.reload();
+    await waitForWorkspaceOffline(page);
+    await categorize(page, "WHILE AWAY", "food");
+    await addPayment(page, "ONLY HERE", "333");
+    await expect(offlineNote(page)).toContainText("kept on this device", { timeout: 60_000 });
+    await categorize(elsewhere, "WHILE AWAY", "transport");
+    await waitForCloudSave(elsewhere);
+    await addPayment(elsewhere, "ONLY THERE", "444");
+    await waitForCloudSave(elsewhere);
+    await reconnect(page);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const question = page.getByRole("dialog", { name: "The same payment was changed twice" });
+    await expect(question).toBeVisible({ timeout: 60_000 });
+    await expect(question).toContainText("WHILE AWAY");
+    await expect(question).not.toContainText("ONLY");
+    await assertNoSeriousAxeViolations(page);
+    await page.screenshot({ path: testInfo.outputPath("changed-twice.png") });
+    await activate(question.getByRole("button", { name: "Keep mine" }));
+    await expect(syncChip(page)).toHaveText("Synced", { timeout: 30_000 });
+    for (const [where, name] of [[page, "here"], [elsewhere, "elsewhere"]] as const) {
+      for (const description of ["BEFORE THE TRIP", "WHILE AWAY", "ONLY HERE", "ONLY THERE"]) {
+        await expect(shown(where, description), `${description}, ${name}`).toBeVisible({ timeout: 20_000 });
+      }
+    }
+    const drawer = await openTransaction(elsewhere, "WHILE AWAY");
+    await expect(drawer.getByLabel("Category for WHILE AWAY")).toHaveValue("food");
+    await other.close();
+
+    settings = await openSyncSettings(page);
+    await activate(settings.locator("#settings-section-offline").getByRole("button", { name: "Turn off" }));
+    await activate(page.getByRole("dialog", { name: "Turn off the offline copy?" }).getByRole("button", { name: "Turn off", exact: true }));
+    await expect(settings.locator("#settings-section-offline")).toContainText("Off on this device");
+    expect(await storedText(page)).not.toContain("wrapped");
+    await page.reload();
+    await waitForWorkspace(page);
+  });
+
+  test("locks with four words, in one tab at a time, and can be given up", async ({ page }, testInfo) => {
+    await withoutOwnLock(page);
+    await setupSoloHousehold(page, testInfo);
+    await addPayment(page, "SAVED IN THE CLOUD", "111");
+    await waitForCloudSave(page);
+    const settings = await openSyncSettings(page);
+    const card = settings.locator("#settings-section-offline");
+    await activate(card.getByRole("button", { name: "Turn on" }));
+    const dialog = page.getByRole("dialog", { name: "Your four words" });
+    const words = (await dialog.locator(".offline-words").textContent())!;
+    expect(words).toMatch(/^[a-z]{5}( [a-z]{5}){3}$/);
+    await assertNoSeriousAxeViolations(page);
+    await page.screenshot({ path: testInfo.outputPath("four-words.png") });
+    await activate(dialog.getByRole("button", { name: "I wrote them down" }));
+    await enterText(dialog.getByLabel("Type the four words"), "wrong wrong wrong wrong");
+    await activate(dialog.getByRole("button", { name: "Turn on" }));
+    await expect(dialog.getByRole("alert")).toContainText("not the same words");
+    await enterText(dialog.getByLabel("Type the four words"), words.toUpperCase());
+    await activate(dialog.getByRole("button", { name: "Turn on" }));
+    await expect(card).toContainText("On, opens with your four words");
+    const stored = await storedText(page);
+    expect(stored).not.toContain(words);
+    expect(stored).not.toContain(words.replaceAll(" ", ""));
+
+    // A second tab may not write over the first one's changes.
+    const second = await page.context().newPage();
+    await second.goto("/");
+    await enterText(second.getByLabel("Your four words"), words);
+    await activate(second.getByRole("button", { name: "Unlock", exact: true }));
+    await expect(second.getByRole("alert")).toContainText("already open in another tab");
+    await second.close();
+
+    await activate(card.getByRole("button", { name: "Lock now" }));
+    await expect(page.getByRole("heading", { name: "Mizan is locked" })).toBeVisible();
+    await enterText(page.getByLabel("Your four words"), "babab babab babab babab");
+    await activate(page.getByRole("button", { name: "Unlock", exact: true }));
+    await expect(page.getByRole("alert")).toContainText("do not match");
+    await activate(page.getByRole("button", { name: "Can’t unlock?" }));
+    await assertNoSeriousAxeViolations(page);
+    await activate(page.getByRole("button", { name: "Remove and sign out" }));
+    await expect(page.getByRole("heading", { name: "Sign in to continue" })).toBeVisible();
+    expect(await storedText(page)).not.toContain("wrapped");
+
+    await signInAgain(page, testInfo);
+    await waitForWorkspace(page);
+    await openView(page, "Ledger");
+    await expect(shown(page, "SAVED IN THE CLOUD")).toBeVisible();
+  });
+});
+
+async function waitForWorkspaceOffline(page: Page): Promise<void> {
+  await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+}
