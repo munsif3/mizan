@@ -22,7 +22,8 @@ import {
 } from "firebase/firestore";
 import type { Firestore } from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppData, Transaction } from "../src/domain/types";
+import { restoredSettlements } from "../src/domain/settlements";
+import type { AppData, Settlement, Transaction } from "../src/domain/types";
 import { FirestoreHouseholdRepository } from "../src/household/firestoreRepository";
 import { CLOUD_HOUSEHOLD_SCHEMA_VERSION } from "../src/household/types";
 import { emptyData } from "../src/storage/schema";
@@ -558,6 +559,55 @@ describe("Firestore household authorization", () => {
     expect((await repositoryFor("owner").load()).transactions.some((item) => item.id === "t7")).toBe(true);
     await member.save(edited);
     expect((await repositoryFor("owner").load()).transactions).toEqual(edited.transactions);
+  });
+
+  it.each([10, 600])("restores a backup of %i rows with somebody else's settlement, after a reset and into another household", async (count) => {
+    const NEW_HOME = "hh_other123";
+    const meta = householdMeta();
+    const membersByUid = {
+      ...meta.membersByUid,
+      member: { role: "member", displayName: "Member", email: "member@example.com", joinedAt: "2026-07-15T00:01:00.000Z" },
+    };
+    await environment.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), META_PATH), { ...meta, membersByUid });
+      await setDoc(doc(context.firestore(), `households/${NEW_HOME}/meta/current`), { ...meta, id: NEW_HOME, inviteCode: `${NEW_HOME}_invite123` });
+    });
+    const repositoryFor = (uid: string, household = HOUSEHOLD_ID) => new FirestoreHouseholdRepository(
+      environment.authenticatedContext(uid).firestore() as unknown as Firestore, household, uid,
+    );
+    const start = emptyData();
+    start.transactions = Array.from({ length: count }, (_, index): Transaction => ({
+      id: `t${index}`, date: "2026-06-15", description: `ROW ${index}`, amount: 100, category: "uncategorized", beneficiary: { type: "unassigned" },
+      account: "TEST 0001", note: "", source: "imported", direction: "debit", kind: "expense",
+    }));
+    start.merchantRules = { SHOP: { category: "food" } as AppData["merchantRules"][string] };
+    await repositoryFor("owner").save(start);
+    const member = repositoryFor("member");
+    // One edit can touch every row, and then writes the other person's records out again.
+    const seen = await member.load();
+    await member.save({ ...seen, transactions: seen.transactions.map((item) => ({ ...item, note: "checked" })) }, seen);
+    const theirs = settlementDoc("s_member", { settledByUid: "member" }) as unknown as Settlement;
+    await member.appendSettlement(theirs);
+
+    const owner = repositoryFor("owner");
+    const backup = await owner.load();
+    const restore = async (repository: FirestoreHouseholdRepository, current: AppData, household = HOUSEHOLD_ID) => {
+      const settlements = restoredSettlements(backup.settlements, current.settlements, household, "owner");
+      await repository.save({ ...backup, settlements });
+      const restored = await repositoryFor("owner", household).load();
+      expect(restored.transactions).toHaveLength(count);
+      expect(Object.keys(restored.merchantRules)).toEqual(["SHOP"]);
+      return restored.settlements;
+    };
+    // While the household still holds it, it stays in the name of whoever recorded it.
+    expect(await restore(owner, backup)).toEqual([theirs]);
+    await owner.save(emptyData());
+    expect((await repositoryFor("owner").load()).settlements).toEqual([]);
+    expect(await restore(owner, emptyData())).toEqual([{ ...theirs, settledByUid: "owner" }]);
+
+    const elsewhere = repositoryFor("owner", NEW_HOME);
+    await elsewhere.save(emptyData());
+    expect(await restore(elsewhere, emptyData(), NEW_HOME)).toEqual([{ ...theirs, householdId: NEW_HOME, settledByUid: "owner" }]);
   });
 
   it("keeps the packed copy to members, stamped by its writer, and opens the app from it", async () => {

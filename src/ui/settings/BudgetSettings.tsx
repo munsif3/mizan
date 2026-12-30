@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import type { SettingsTab, SettingsTarget } from "../../app/settingsTarget";
 import { transitionFixedCosts } from "../../domain/appDataTransitions";
 import { categoryOptions } from "../../domain/categories";
@@ -13,7 +13,7 @@ import {
   type SpendBeneficiary,
 } from "../../domain/types";
 import { Button } from "../bits";
-import { changedTransactions, type RequestConfirmation } from "./shared";
+import { changedTransactions, useDraft, useLinkedItem, type RequestConfirmation } from "./shared";
 
 export interface BudgetSettingsProps {
   active: boolean;
@@ -70,14 +70,9 @@ export function BudgetSettings({
   )]
     .filter((code) => code && code !== currency.trim().toUpperCase())
     .sort();
-  const [draft, setDraft] = useState<FixedCost | null>(null);
-  const original = draft ? fixedCosts.find((item) => item.id === draft.id) : undefined;
-  const pendingFixedCosts = useMemo(() => {
-    if (!draft) return fixedCosts;
-    return original
-      ? fixedCosts.map((item) => item.id === draft.id ? draft : item)
-      : [...fixedCosts, draft];
-  }, [draft, fixedCosts, original]);
+  const {
+    draft, original, pending: pendingFixedCosts, saved, without, open: editCommitment, patch: patchDraft, close: closeDraft,
+  } = useDraft(fixedCosts);
   const affectedTransactions = useMemo(
     () => draft
       ? changedTransactions(data.transactions, transitionFixedCosts(data, pendingFixedCosts).transactions)
@@ -85,24 +80,21 @@ export function BudgetSettings({
     [data, draft, pendingFixedCosts],
   );
 
-  useEffect(() => {
-    if (target.tab !== "budget" || !target.itemId) return;
-    const focused = fixedCosts.find((item) => item.id === target.itemId);
-    if (focused) setDraft(focused);
-  }, [fixedCosts, target.itemId, target.tab]);
+  useLinkedItem(target, "budget", useCallback((itemId) => {
+    const focused = fixedCosts.find((item) => item.id === itemId);
+    if (focused) editCommitment(focused);
+    return Boolean(focused);
+  }, [editCommitment, fixedCosts]));
 
-  const editCommitment = (fixed: FixedCost) => setDraft({ ...fixed });
-  const patchDraft = (patch: Partial<FixedCost>) =>
-    setDraft((current) => current ? { ...current, ...patch } : current);
   const saveDraft = () => {
     if (!draft) return;
     const apply = () => {
-      onUpdateFixedCosts(pendingFixedCosts);
-      setDraft(null);
+      onUpdateFixedCosts(saved());
+      closeDraft();
     };
-    const matcherChanged = JSON.stringify(original?.merchantMatch ?? [])
-      !== JSON.stringify(draft.merchantMatch ?? [])
-      || Boolean(draft.merchantMatch?.length && original?.varies !== draft.varies);
+    const next = pendingFixedCosts.find((item) => item.id === draft.id);
+    const matcherChanged = JSON.stringify(original?.merchantMatch ?? []) !== JSON.stringify(next?.merchantMatch ?? [])
+      || Boolean(next?.merchantMatch?.length && original?.varies !== next.varies);
     if (!matcherChanged) {
       apply();
       return;
@@ -122,7 +114,7 @@ export function BudgetSettings({
   };
   const beginNewCommitment = () => {
     const soleMember = members.length === 1 ? members[0] : undefined;
-    setDraft({
+    editCommitment({
       id: uid("fixed"),
       label: "",
       amount: 0,
@@ -463,15 +455,15 @@ export function BudgetSettings({
                       `${original.label || "This commitment"} will be removed. Existing linked payments will be returned to their normal classification.`,
                       "Delete commitment",
                       () => {
-                        onUpdateFixedCosts(fixedCosts.filter((item) => item.id !== original.id));
-                        setDraft(null);
+                        onUpdateFixedCosts(without(original.id));
+                        closeDraft();
                       },
                     )}
                   >
                     Delete
                   </Button>
                 )}
-                <Button variant="secondary" onClick={() => setDraft(null)}>Cancel</Button>
+                <Button variant="secondary" onClick={() => closeDraft()}>Cancel</Button>
                 <Button variant="primary" disabled={!draft.label.trim()} onClick={saveDraft}>
                   Save commitment
                 </Button>

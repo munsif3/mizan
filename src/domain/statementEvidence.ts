@@ -1,5 +1,5 @@
 import { confirmAccountCoverage, type CoverageAudit } from "./accountCoverage";
-import { matchStatementAccount } from "./accounts";
+import { accountForTransaction, matchStatementAccount } from "./accounts";
 import { addDays } from "./dates";
 import { filterNew } from "./dedupe";
 import { hasFxConversionEvidence, originalFxAmount } from "./fx";
@@ -120,53 +120,59 @@ export function resolveStatementEvidence(
   return resolved;
 }
 
-/** Rows from a foreign-currency section whose household value the statement never states. */
+/** Rows from a foreign-currency account whose household value the file never states. */
 export interface HeldStatementRows {
-  /** Account text as printed. */
+  /** Account text as printed, or the account's own name when nothing is printed. */
   account: string;
   currency: string;
   transactions: Transaction[];
-  evidence: StatementEvidence;
 }
 
 /**
  * Separate foreign-currency rows that carry no conversion evidence. Their printed
  * amounts are not household money, so they wait for a rate instead of entering the
- * ledger at face value. Rows already recorded, natively or converted earlier, are
- * duplicates rather than new questions.
+ * ledger at face value. The currency is the one the statement prints or, when it
+ * says nothing, as in a CSV, the one the account is registered in. Rows already
+ * recorded, natively or converted earlier, are duplicates rather than new questions.
  */
 export function holdUnconvertedRows(
   transactions: readonly Transaction[],
   evidence: readonly StatementEvidence[],
   existing: Transaction[],
   householdCurrency: string,
+  accounts: Account[] = [],
 ): { ready: Transaction[]; held: HeldStatementRows[]; duplicates: number } {
   const household = normalizeCurrency(householdCurrency);
-  const foreign = new Map(evidence
-    .filter((section) => section.currency && normalizeCurrency(section.currency) !== household)
-    .map((section) => [section.account, section]));
-  if (!foreign.size) return { ready: [...transactions], held: [], duplicates: 0 };
+  const printed = new Map(evidence
+    .filter((section) => section.currency)
+    .map((section) => [section.account, normalizeCurrency(section.currency)]));
 
   const ready: Transaction[] = [];
-  const waiting = new Map<string, Transaction[]>();
+  const waiting = new Map<string, { account: string; currency: string; rows: Transaction[] }>();
   for (const transaction of transactions) {
     const account = transaction.rawAccount ?? transaction.account;
-    if (!foreign.has(account) || hasFxConversionEvidence(transaction)) ready.push(transaction);
-    else waiting.set(account, [...(waiting.get(account) ?? []), transaction]);
+    const currency = printed.get(account)
+      ?? (household && normalizeCurrency(accountForTransaction(transaction, accounts)?.currency, household));
+    if (currency === household || hasFxConversionEvidence(transaction)) {
+      ready.push(transaction);
+      continue;
+    }
+    const key = `${account}|${currency}`;
+    const group = waiting.get(key) ?? { account, currency, rows: [] };
+    group.rows.push(transaction);
+    waiting.set(key, group);
   }
 
   const held: HeldStatementRows[] = [];
   let duplicates = 0;
-  for (const [account, rows] of waiting) {
-    const section = foreign.get(account)!;
-    const currency = normalizeCurrency(section.currency);
+  for (const { account, currency, rows } of waiting.values()) {
     const convertedEarlier = existing.flatMap((transaction) => {
       const amount = originalFxAmount(transaction, currency);
       return amount === null ? [] : [{ ...transaction, amount }];
     });
     const unseen = filterNew([...existing, ...convertedEarlier], rows);
     duplicates += rows.length - unseen.length;
-    if (unseen.length) held.push({ account, currency, transactions: unseen, evidence: section });
+    if (unseen.length) held.push({ account, currency, transactions: unseen });
   }
   return { ready, held, duplicates };
 }

@@ -24,8 +24,11 @@ export function BalanceInstrument({
   children?: ReactNode;
 }) {
   const saved = summary.projectedSaved;
-  const { verdict, promised, difference, missingPay } = summary.promise;
+  const { verdict, promised, difference, missingPay, unread } = summary.promise;
   const known = verdict !== "unknown";
+  // Pay still to come can only raise the figure, and spending nobody has read can only lower it.
+  const bound = Boolean(missingPay.length) === Boolean(unread.length) ? ""
+    : (difference > 0) === Boolean(missingPay.length) ? "At least" : "Up to";
   const tilt = hasActivity ? balanceInstrumentTilt(saved, promised) : 0;
   const [displayedTilt, setDisplayedTilt] = useState(0);
   useEffect(() => setDisplayedTilt(tilt), [tilt]);
@@ -48,7 +51,7 @@ export function BalanceInstrument({
           : !known ? <><b>Not known yet</b> <span>whether {summary.isCurrentMonth ? `${monthName(summary.month)} will keep` : `${monthName(summary.month)} kept`} your promise</span></>
           : promised <= 0 ? <><b className={longClass(saved)}>{amount(saved)}</b> <span>{summary.isCurrentMonth ? "on pace to be saved" : "saved"}</span></>
           : difference === 0 ? <><b>Level</b> <span>with your promise</span></>
-          : <>{missingPay.length > 0 && <span>{difference > 0 ? "At least" : "Up to"} </span>}<b className={longClass(difference)}>{amount(Math.abs(difference))}</b> <span>{difference > 0 ? "ahead of" : "short of"} your promise</span></>}
+          : <>{bound && <span>{bound} </span>}<b className={longClass(difference)}>{amount(Math.abs(difference))}</b> <span>{difference > 0 ? "ahead of" : "short of"} your promise</span></>}
       </h1>
       {hasActivity && known && promised > 0 && (
         <div className="balance-instrument-stage">

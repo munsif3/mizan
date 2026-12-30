@@ -2,6 +2,8 @@ import { act, useState } from "react";
 import type { Firestore } from "firebase/firestore";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { stillOwed } from "../domain/settlements";
+import { computeSpendingAttribution } from "../domain/summary";
 import type { AppData, Transaction } from "../domain/types";
 import { connect, store, type Connection } from "../household/pretendFirestore";
 import { emptyData, migrate } from "../storage/schema";
@@ -98,6 +100,8 @@ class Person {
 
   /** Reaches only this person: the other one's timers stay where they are until their own turn. */
   async wait(ms = 400) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
+  /** An edit whose save has not started yet. */
+  type(next: (data: AppData) => AppData) { return act(async () => this.edit(next)); }
   async change(next: (data: AppData) => AppData) {
     await act(async () => this.edit(next));
     await this.wait();
@@ -110,8 +114,22 @@ class Person {
     await act(async () => this.sync.resolveConflict(choice));
     await this.wait();
   }
-  settle(...args: Parameters<ReturnType<typeof useCloudSync>["saveSettlement"]>) { return act(async () => this.sync.saveSettlement(...args)); }
-  replace(next: AppData) { return act(async () => this.sync.saveAuthoritativeSnapshot(this.repository!, next)); }
+  /** Edit and close the page at once. Resolves to whether the browser asks first; no timer runs any more. */
+  async leave(next: (data: AppData) => AppData) {
+    await act(async () => this.edit(next));
+    const closing = new Event("beforeunload", { cancelable: true });
+    await act(async () => { window.dispatchEvent(closing); });
+    return closing.defaultPrevented;
+  }
+  async putAway(next: (data: AppData) => AppData) {
+    await act(async () => this.edit(next));
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    visibility.mockRestore();
+  }
+  press(...args: Parameters<ReturnType<typeof useCloudSync>["saveSettlement"]>) { return this.sync.saveSettlement(...args); }
+  settle(...args: Parameters<Person["press"]>) { return act(async () => this.press(...args)); }
+  replace(next: (household: AppData) => AppData) { return act(async () => this.sync.saveAuthoritativeSnapshot(this.repository!, next)); }
 }
 
 const cloud = () => new FirestoreHouseholdRepository({} as Firestore, "home", "reader").load();
@@ -254,6 +272,45 @@ describe("working without the internet", () => {
     expect(find(await cloud(), "a")?.category).toBe("food");
   });
 
+  it("sends an edit made just before the page closes, and asks first when it is kept nowhere", async () => {
+    const alex = await person("alex", false);
+    expect(await alex.leave(change("a", { category: "food" }))).toBe(true);
+    expect(find(await cloud(), "a")?.category).toBe("food");
+    await alex.wait();
+    expect(await alex.leave((data) => data)).toBe(false);
+
+    await alex.online(false);
+    await alex.change(change("a", { note: "only here" }));
+    expect(await alex.leave((data) => data)).toBe(true);
+  });
+
+  it("closes without a question when the edit is kept on this device", async () => {
+    const alex = await person("alex");
+    await alex.online(false);
+    await alex.change(change("a", { note: "kept" }));
+    expect(await alex.leave((data) => data)).toBe(false);
+    // The copy holds the earlier edit, not this one.
+    expect(await alex.leave(change("a", { note: "newer" }))).toBe(true);
+    expect(await alex.leave((data) => data)).toBe(false);
+  });
+
+  it("sends a waiting edit as soon as the page is put away, as phones do", async () => {
+    const alex = await person("alex", false);
+    await alex.putAway(change("a", { category: "food" }));
+    expect(find(await cloud(), "a")?.category).toBe("food");
+  });
+
+  it("does not hang on a very large edit while cut off, and sends it later", async () => {
+    const alex = await person("alex");
+    await alex.online(false);
+    await alex.change((data) => ({ ...data, transactions: Array.from({ length: 500 }, (_, index) => row(`new${index}`)) }));
+    expect(alex.status).toMatchObject({ kind: "offline", message: expect.stringMatching(/kept on this device/) as string });
+    await alex.online(true);
+    await alex.wait(60_000);
+    expect(alex.status.kind).toBe("synced");
+    expect((await cloud()).transactions).toHaveLength(500);
+  });
+
   it("waits out a used-up allowance, asking less and less often", async () => {
     const alex = await person("alex");
     const refuse = vi.spyOn(store.docs, "get").mockImplementation(() => { throw new Error("Quota exceeded."); });
@@ -273,13 +330,53 @@ describe("working without the internet", () => {
     await alex.online(false);
     await alex.change(change("a", { category: "food" }));
     const record = { id: "s1", householdId: "home", month: "2026-03", fromMemberId: "x", toMemberId: "y", amount: 5, settledAt: "2026-03-11T00:00:00.000Z", settledByUid: "alex" };
-    await expect(alex.settle(record)).rejects.toThrow(/needs the internet/);
-    await expect(alex.replace(emptyData())).rejects.toThrow(/not answering|No internet/);
+    await expect(alex.settle(() => record)).rejects.toThrow(/needs the internet/);
+    await expect(alex.replace(() => emptyData())).rejects.toThrow(/not answering|No internet/);
     expect(find(alex.data, "a")?.category).toBe("food");
     await alex.online(true);
-    await alex.settle(record);
+    await alex.settle(() => record);
     expect(alex.data.settlements.map((item) => item.id)).toEqual(["s1"]);
     expect(find(await cloud(), "a")?.category).toBe("food");
+  });
+
+  it("replaces the household from what it holds by then, so a settlement just recorded stays", async () => {
+    const [alex, robin] = [await person("alex"), await person("robin")];
+    // The news of it is still on its way to Alex.
+    alex.db.offline = true;
+    await robin.settle(() => ({ id: "s1", householdId: "home", month: "2026-03", fromMemberId: "x", toMemberId: "y", amount: 5, settledAt: "2026-03-11T00:00:00.000Z", settledByUid: "robin" }));
+    expect(alex.data.settlements).toEqual([]);
+    await alex.type(change("a", { category: "food" }));
+    alex.db.offline = false;
+    await alex.replace((household) => ({ ...household, transactions: [] }));
+    expect((await cloud()).transactions).toEqual([]);
+    expect((await cloud()).settlements.map((item) => item.id)).toEqual(["s1"]);
+  });
+
+  it("settles a debt once, however often it is pressed and whoever presses it", async () => {
+    const owed = emptyData();
+    owed.settings.members = [{ id: "alex", name: "Alex", color: "#111111", portions: [] }, { id: "robin", name: "Robin", color: "#222222", portions: [] }];
+    owed.accounts = [{ id: "visa", label: "Alex Visa", owner: "alex", beneficiaryDefault: "review", match: [] }];
+    owed.transactions = [row("dinner", { amount: 1000, category: "dining", beneficiary: { type: "household" }, account: "Alex Visa", accountId: "visa" })];
+    store.docs.clear();
+    await new FirestoreHouseholdRepository({} as Firestore, "home", "setup").save(owed);
+    const [alex, robin] = [await person("alex"), await person("robin")];
+    const transfers = (data: AppData) => computeSpendingAttribution(data, "2026-03").transfers;
+    const debt = transfers(alex.data)[0]!;
+    expect(debt).toMatchObject({ fromId: "robin", toId: "alex", amount: 500 });
+    let made = 0;
+    const press = (who: Person) => who.press((data) => stillOwed(data, "2026-03", debt) ? {
+      id: `s${made += 1}`, householdId: "home", month: "2026-03", fromMemberId: "robin", toMemberId: "alex", amount: 500,
+      settledAt: "2026-03-20T00:00:00.000Z", settledByUid: who.name,
+    } : null);
+
+    // Robin presses before hearing of Alex's two presses.
+    await act(async () => { await Promise.all([press(alex), press(alex), press(robin)]); });
+    expect(made).toBe(2);
+    for (const who of [alex, robin]) await who.wait();
+    for (const data of [alex.data, robin.data, await cloud()]) {
+      expect(data.settlements).toHaveLength(1);
+      expect(transfers(data)).toEqual([]);
+    }
   });
 
   it("ends with every edit from both people after a hundred random losses of connection", async () => {

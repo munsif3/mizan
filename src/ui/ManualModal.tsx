@@ -2,6 +2,7 @@ import { useState } from "react";
 import { beneficiaryForAccount } from "../domain/accounts";
 import { spendingCategoryOptions } from "../domain/categories";
 import { isoDateOf } from "../domain/dates";
+import { normalizeCurrency } from "../domain/money";
 import { isSpendKind, kindNeedsCategory, kindNeedsCounterparty, MOVEMENT_OPTIONS } from "../domain/movements";
 import type { Account, AssetHolding, CategoryKey, Counterparty, CustomCategory, Member, MovementKind, SpendBeneficiary } from "../domain/types";
 import { Button, Modal } from "./bits";
@@ -19,6 +20,8 @@ export interface ManualEntry {
   kind: MovementKind;
   counterpartyId?: string;
   holdingId?: string;
+  /** The amount is in this currency, worth this much of the household's. */
+  foreign?: { currency: string; rate: number };
 }
 
 const OTHER_ACCOUNT = "__other__";
@@ -29,6 +32,8 @@ export function ManualModal({
   customCategories,
   counterparties,
   assetHoldings = [],
+  householdCurrency = "",
+  fxRates = {},
   onAdd,
   onForeignCash,
   onClose,
@@ -38,6 +43,8 @@ export function ManualModal({
   customCategories: CustomCategory[];
   counterparties: Counterparty[];
   assetHoldings?: AssetHolding[];
+  householdCurrency?: string;
+  fxRates?: Record<string, number>;
   onAdd: (entry: ManualEntry) => void;
   onForeignCash?: () => void;
   onClose: () => void;
@@ -64,6 +71,11 @@ export function ManualModal({
   const [counterpartyId, setCounterpartyId] = useState("");
   const [holdingId, setHoldingId] = useState("");
   const [error, setError] = useState("");
+  const [typedRates, setTypedRates] = useState<Record<string, string>>({});
+  const household = normalizeCurrency(householdCurrency);
+  const accountCurrency = normalizeCurrency(configuredAccounts.find((account) => account.id === accountChoice)?.currency, household);
+  const foreignCurrency = household && accountCurrency !== household ? accountCurrency : "";
+  const rate = typedRates[foreignCurrency] ?? String(fxRates[foreignCurrency] ?? "");
 
   const showCategory = kindNeedsCategory(kind);
   const showCounterparty = kindNeedsCounterparty(kind);
@@ -80,6 +92,10 @@ export function ManualModal({
     }
     if (!Number.isFinite(value) || value <= 0) {
       setError("Enter an amount greater than zero.");
+      return;
+    }
+    if (foreignCurrency && !(Number(rate) > 0)) {
+      setError(`Enter what 1 ${foreignCurrency} was worth in ${household}.`);
       return;
     }
     if (isSpendKind(kind) && !solo && beneficiary === "unassigned") {
@@ -117,6 +133,7 @@ export function ManualModal({
       kind,
       counterpartyId: showCounterparty && counterpartyId ? counterpartyId : undefined,
       holdingId: kind === "investment_transfer" && holdingId ? holdingId : undefined,
+      ...(foreignCurrency ? { foreign: { currency: foreignCurrency, rate: Number(rate) } } : {}),
     });
     onClose();
   }
@@ -127,8 +144,22 @@ export function ManualModal({
       <form onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <div className="form-grid">
         <label className="field"><span>Date</span><input aria-label="Date" type="date" required value={date} onChange={(event) => setDate(event.target.value)} /></label>
-        <label className="field"><span>Amount</span><input aria-label="Amount" type="number" min="0.01" step="0.01" inputMode="decimal" required value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+        <label className="field"><span>Amount{foreignCurrency && ` in ${foreignCurrency}`}</span><input aria-label="Amount" type="number" min="0.01" step="0.01" inputMode="decimal" required value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
       </div>
+      {foreignCurrency && (
+        <label className="field">
+          <span>{household} for 1 {foreignCurrency}</span>
+          <input
+            type="number"
+            min="0"
+            step="any"
+            inputMode="decimal"
+            required
+            value={rate}
+            onChange={(event) => setTypedRates((typed) => ({ ...typed, [foreignCurrency]: event.target.value }))}
+          />
+        </label>
+      )}
       <label className="field"><span>Description</span><input aria-label="Description" required value={description} onChange={(event) => setDescription(event.target.value)} /></label>
       <div className="form-grid">
         {showCategory ? (

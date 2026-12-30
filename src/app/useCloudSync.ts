@@ -74,13 +74,14 @@ export function useCloudSync({
   const reached = useRef<boolean | null>(null);
   const whyLost = useRef(OFFLINE);
   const listening = useRef(false);
-  const kept = useRef<{ here: boolean; mine: boolean }>({ here: false, mine: false });
+  /** What the copy on this device holds. `mine` is the very edit it has, so a newer one does not count as kept. */
+  const kept = useRef<{ here: boolean; mine: AppData | null }>({ here: false, mine: null });
   const saveTimer = useRef<number | null>(null);
   const lostTimer = useRef<number | null>(null);
   const retryTimer = useRef<number | null>(null);
   const retryWait = useRef(FIRST_RETRY);
   const sending = useRef<Promise<Error | null> | null>(null);
-  const recordQueue = useRef<Promise<void>>(Promise.resolve());
+  const recordQueue = useRef<Promise<unknown>>(Promise.resolve());
   const repositoryRef = useRef<DataRepository | null>(null);
   const [listenAttempt, setListenAttempt] = useState(0);
   const [conflict, setConflict] = useState<HouseholdConflict | null>(null);
@@ -101,7 +102,7 @@ export function useCloudSync({
   const keepNow = useCallback(async (): Promise<void> => {
     const current = held();
     const here = current ? await keep(current) : false;
-    kept.current = { here, mine: here && Boolean(current?.mine) };
+    kept.current = { here, mine: here && current ? current.mine : null };
   }, [held, keep]);
 
   const cancelTimer = (timer: { current: number | null }) => {
@@ -272,13 +273,26 @@ export function useCloudSync({
       listenAgain();
       if (latest.current !== basis.current) void send();
     };
+    /** A page that is put away or closed stops its timers, so an edit still waiting for its turn goes out now. */
+    const sendFresh = () => {
+      if (saveTimer.current === null) return;
+      cancelTimer(saveTimer);
+      void send();
+    };
     const look = () => {
       // A phone held in a pocket stops every timer, so waiting edits go out as soon as it is looked at again.
       if (document.visibilityState === "visible") {
         if (retryTimer.current !== null) goOnline();
       } else {
         void keepNow();
+        sendFresh();
       }
+    };
+    const leave = (event: BeforeUnloadEvent) => {
+      if (latest.current === basis.current || kept.current.mine === latest.current) return;
+      sendFresh();
+      // The browser asks before it closes a page whose edit is neither in the cloud nor on this device.
+      event.preventDefault();
     };
 
     listening.current = true;
@@ -316,12 +330,14 @@ export function useCloudSync({
     );
     window.addEventListener("offline", goOffline);
     window.addEventListener("online", goOnline);
+    window.addEventListener("beforeunload", leave);
     document.addEventListener("visibilitychange", look);
     return () => {
       listening.current = false;
       cancelTimer(lostTimer);
       window.removeEventListener("offline", goOffline);
       window.removeEventListener("online", goOnline);
+      window.removeEventListener("beforeunload", leave);
       document.removeEventListener("visibilitychange", look);
       stop();
     };
@@ -354,16 +370,19 @@ export function useCloudSync({
     basis.current = next;
     latest.current = copy?.mine ?? next;
     asOf.current = copy?.asOf ?? new Date().toISOString();
-    if (copy) kept.current = { here: true, mine: Boolean(copy.mine) };
+    if (copy) kept.current = { here: true, mine: copy.mine };
     setData(latest.current);
   }
 
-  async function saveAuthoritativeSnapshot(activeRepository: DataRepository, nextData: AppData): Promise<void> {
+  /** `replacement` is asked once every waiting edit is in, so it starts from what the household holds by then. */
+  async function saveAuthoritativeSnapshot(
+    activeRepository: DataRepository, replacement: (household: AppData) => AppData,
+  ): Promise<void> {
     if (repositoryRef.current !== activeRepository) {
       throw new Error("The active household changed before this operation could start. Nothing was replaced.");
     }
     await flushPendingAutosave();
-    const operation = saveAuthoritativeData(activeRepository, nextData, (snapshot) => {
+    const operation = saveAuthoritativeData(activeRepository, replacement(latest.current), (snapshot) => {
       if (repositoryRef.current === activeRepository) adoptLoadedData(snapshot);
     });
     // Holds the place of an ordinary save, so an edit made meanwhile waits for this to finish.
@@ -376,18 +395,21 @@ export function useCloudSync({
   }
 
   /** Records that live beside the household are written at once or not at all; they do not wait for a connection. */
-  const writeRecord = useCallback(async (label: string, write: (repo: DataRepository) => Promise<unknown>): Promise<void> => {
+  const writeRecord = useCallback(async <T,>(label: string, write: (repo: DataRepository) => Promise<T>): Promise<T> => {
     const activeRepository = repositoryRef.current;
     if (!activeRepository) throw new Error(`The active household cannot save a ${label.toLowerCase()}.`);
     if (!navigator.onLine || reached.current === false) {
       throw new Error(`A ${label.toLowerCase()} needs the internet. Try again when Mizan is back online.`);
     }
     setSyncStatus(sync.syncing(`Saving ${label.toLowerCase()}`));
-    const queued = recordQueue.current.catch(() => undefined).then(async () => { await write(activeRepository); });
+    const queued = recordQueue.current.catch(() => undefined).then(() => write(activeRepository));
     recordQueue.current = queued;
     try {
-      await queued;
-      if (repositoryRef.current === activeRepository) setSyncStatus(sync.synced(`${label} saved`));
+      const result = await queued;
+      if (repositoryRef.current === activeRepository) {
+        setSyncStatus(sync.synced(result === false ? "Synced to Firestore" : `${label} saved`));
+      }
+      return result;
     } catch (error) {
       if (repositoryRef.current === activeRepository) {
         setSyncStatus(sync.error(`${label} save failed: ${cloudReason(failureText(error))}`));
@@ -401,26 +423,37 @@ export function useCloudSync({
     await repo.saveMonthlyClose(record);
   }), [writeRecord]);
 
-  const saveSettlement = useCallback((record: Settlement): Promise<void> => writeRecord("Settlement", async (repo) => {
-    if (!repo.appendSettlement) throw new Error("The active household cannot save settlement records.");
+  /**
+   * `propose` is asked again whenever the household turns out to be newer, so a second press, or
+   * the other person settling at the same moment, is judged on what is owed by then. Resolves to
+   * whether anything was recorded.
+   */
+  const saveSettlement = useCallback((propose: (household: AppData) => Settlement | null): Promise<boolean> => writeRecord("Settlement", async (repo) => {
     cancelTimer(saveTimer);
     const stopped = await send();
     if (stopped) throw stopped;
-    try {
+    const append = async (): Promise<boolean> => {
+      if (!repo.appendSettlement || repositoryRef.current !== repo) throw new Error("The active household cannot save settlement records.");
+      if (conflictRef.current) throw new Error("Choose which version to keep first.");
+      const record = propose(latest.current);
+      if (!record) return false;
       await repo.appendSettlement(record);
+      return true;
+    };
+    let recorded: boolean;
+    try {
+      recorded = await append();
     } catch (error) {
-      // Nothing was written: take in the newer state, so trying again starts from it.
-      if ((error as Error).message.includes(CHANGED_ELSEWHERE)) {
-        await repo.load();
-        if (repositoryRef.current === repo) absorb(repo);
-        await repo.appendSettlement(record);
-      } else {
-        throw error;
-      }
+      if (!(error as Error).message.includes(CHANGED_ELSEWHERE)) throw error;
+      // Nothing was written: take in the newer state and ask again.
+      await repo.load();
+      if (repositoryRef.current === repo) absorb(repo);
+      recorded = await append();
     }
-    if (repositoryRef.current !== repo) return;
+    if (repositoryRef.current !== repo) return recorded;
     absorb(repo);
     await keepNow();
+    return recorded;
   }), [absorb, keepNow, send, writeRecord]);
 
   return {

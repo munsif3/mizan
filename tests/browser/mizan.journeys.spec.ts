@@ -757,6 +757,11 @@ test("fills last month from bank texts when the household starts with no account
   await activate(page.getByRole("button", { name: "Don't have one?", exact: true }));
   await activate(page.getByRole("button", { name: "Use its bank texts", exact: true }));
   await expect(page.getByText(/Added 2 rows to Commercial account ending 5555/)).toBeVisible();
+  // Taken back, the month is unread again, so it asks for the same statement as before.
+  await activate(page.locator(".workspace-alert").getByRole("button", { name: "Undo", exact: true }));
+  await expect(page.getByText(/Not confirmed yet/)).toBeVisible();
+  await activate(page.getByRole("button", { name: "Use its bank texts", exact: true }));
+  await expect(page.getByText(/Added 2 rows to Commercial account ending 5555/)).toBeVisible();
   await waitForCloudSave(page);
 
   await page.reload();
@@ -829,6 +834,13 @@ test("says when a change is not saved, why, and saves it on request", async ({ p
   await expect(alert).toContainText("free cloud allowance is used up. It starts again on");
   await assertNoSeriousAxeViolations(page);
   await page.screenshot({ path: testInfo.outputPath("unsaved-change.png") });
+
+  // Closing the page now would lose it, so the browser asks first.
+  const asked = page.waitForEvent("dialog");
+  await page.close({ runBeforeUnload: true });
+  const question = await asked;
+  expect(question.type()).toBe("beforeunload");
+  await question.dismiss();
 
   await page.unroute(/documents:batchGet/);
   await activate(alert.getByRole("button", { name: "Try saving again" }));

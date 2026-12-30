@@ -388,3 +388,95 @@ describe("what a household edit costs", () => {
     }
   });
 });
+
+describe("a page older than the version that wrote a record", () => {
+  const stored = (id: string) => [...store.docs].find(([path]) => path.includes("/snapshots/") && path.endsWith(`/${id}`))?.[1];
+  /** What a later version of Mizan might write without raising the version. */
+  const later = (id: string, patch: Record<string, unknown>) => {
+    const [path, value] = [...store.docs].find(([key]) => key.endsWith(`/${id}`))!;
+    store.docs.set(path, { ...value, ...patch });
+  };
+
+  async function olderPage(rows = 5) {
+    store.docs.clear();
+    store.listeners.clear();
+    const start = year(rows);
+    start.settings.members = [{
+      id: "alex", name: "Alex", color: "#111111",
+      portions: [{ id: "pay", label: "Pay", amount: 1, currency: "", taxRate: 0, taxWithheld: true, window: null, schedule: { frequency: "monthly" }, budgetTreatment: "ordinary" }],
+    }];
+    start.merchantRules = { KEELLS: { category: "food", kind: "expense", beneficiary: { type: "household" } } };
+    vi.stubGlobal("CompressionStream", undefined);
+    await device().save(start);
+    later("t1", { receiptRef: "kept" });
+    later("t2", { date: "2026-06-15T10:00" });
+    later("t3", { kind: "fee_refund" });
+    const alex = stored("alex") as { portions: object[] };
+    later("alex", { nickname: "Al", portions: [{ ...alex.portions[0], grade: 7 }, { id: "tips", grade: 1 }] });
+    const page = device("robin");
+    return { page, seen: await page.load() };
+  }
+
+  it("leaves alone what it was not shown when it saves something else", async () => {
+    const { page, seen } = await olderPage();
+    expect(seen.transactions.map((item) => item.id)).not.toContain("t2");
+    resetBill();
+    await page.save(sorted(seen, "t0", "food"), seen);
+    // The row, the settings and the version marker.
+    expect(store.bill).toMatchObject({ writes: 3, deletes: 0 });
+    expect([stored("t1"), stored("t2"), stored("t3")]).toMatchObject([{ receiptRef: "kept" }, { date: "2026-06-15T10:00" }, { kind: "fee_refund" }]);
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the unknown part of a record it does change, and of the edits after that", async () => {
+    const { page, seen } = await olderPage();
+    const first = {
+      ...sorted(seen, "t1", "food"),
+      settings: { ...seen.settings, members: seen.settings.members.map((member) => ({ ...member, name: "Alexis" })) },
+    };
+    await page.save(first, seen);
+    await page.save(sorted(first, "t1", "transport"), first);
+    expect(stored("t1")).toMatchObject({ category: "transport", receiptRef: "kept" });
+    expect(stored("alex")).toMatchObject({ name: "Alexis", nickname: "Al", portions: [{ id: "pay", grade: 7 }, { id: "tips", grade: 1 }] });
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps one copy of a pay confirmation that was stored under another id", async () => {
+    const { page, seen } = await olderPage();
+    const paid = { id: "rcpt_2026-06_alex_pay", month: "2026-06", memberId: "alex", portionId: "pay", amount: 900 };
+    const confirmed = { ...seen, incomeReceipts: [paid] };
+    await page.save(confirmed, seen);
+    const [path, value] = [...store.docs].find(([key]) => key.endsWith(`/${paid.id}`))!;
+    store.docs.delete(path);
+    store.docs.set(path.replace(paid.id, "old-id"), { ...value, id: "old-id" });
+    const next = device("robin");
+    const shown = await next.load();
+    expect(shown.incomeReceipts).toHaveLength(1);
+    await next.save(sorted(shown, "t0", "food"), shown);
+    expect([...store.docs.keys()].filter((key) => key.includes("/incomeReceipts/"))).toEqual([path]);
+    vi.unstubAllGlobals();
+  });
+
+  it("still deletes what it was shown, and everything when the household is replaced", async () => {
+    const { page, seen } = await olderPage();
+    const fewer = { ...seen, transactions: seen.transactions.filter((item) => item.id !== "t1"), merchantRules: {} };
+    await page.save(fewer, seen);
+    expect(stored("t1")).toBeUndefined();
+    expect([...store.docs.keys()].some((path) => path.includes("/merchantRules/"))).toBe(false);
+    await page.save(emptyData());
+    expect([...store.docs.keys()].some((path) => path.includes("/transactions/"))).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it("carries it into a full rewrite too, each rule signed by whoever writes it", async () => {
+    const { page, seen } = await olderPage(500);
+    await page.save({ ...seen, transactions: seen.transactions.map((item) => ({ ...item, note: "checked" })) }, seen);
+    const revision = String(store.docs.get(MANIFEST)?.activeRevision);
+    const active = [...store.docs].filter(([path]) => path.includes(`/snapshots/${revision}/`));
+    const find = (id: string) => active.find(([path]) => path.endsWith(`/${id}`))?.[1];
+    expect(find("t1")).toMatchObject({ note: "checked", receiptRef: "kept" });
+    expect(find("t2")).toMatchObject({ date: "2026-06-15T10:00" });
+    expect(active.find(([path]) => path.includes("/merchantRules/"))?.[1]).toMatchObject({ updatedBy: "robin" });
+    vi.unstubAllGlobals();
+  });
+});

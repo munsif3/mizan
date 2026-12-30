@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { appendChange, changesSince, planOrder, readChanges, sameDocument } from "./syncPlan";
+import { sameDocument } from "../domain/mergeEdit";
+import { appendChange, changesSince, planOrder, readChanges } from "./syncPlan";
 
 const stored = (orders: Record<string, unknown>) => (id: string) => orders[id];
 

@@ -7,6 +7,7 @@ import { needsClassificationReview, netAmount, type ReviewItem } from "../domain
 import type { TransferCandidate } from "../domain/transfers";
 import type { Account, CategoryKey, Member, MerchantRule, Split, Transaction } from "../domain/types";
 import { Button, IconButton, MoneyValue } from "./bits";
+import { ruleFromControls } from "./ruleFields";
 
 type SortBeneficiary = "household" | `member:${string}`;
 
@@ -95,14 +96,9 @@ function memberKeyLabels(members: Member[]): Map<string, string> {
   }));
 }
 
-function ruleFor(category: CategoryKey, beneficiary: SortBeneficiary, solo: boolean): MerchantRule {
-  return {
-    category,
-    beneficiary: solo ? { type: "account_default" } : beneficiary === "household"
-      ? { type: "household" }
-      : { type: "member", memberId: beneficiary.slice("member:".length) },
-    kind: "expense",
-  };
+/** Sort asks what it was and for whom. A loan payment or a gift stays one. */
+function ruleFor(item: ReviewItem, category: CategoryKey, beneficiary: SortBeneficiary, solo: boolean): MerchantRule {
+  return ruleFromControls(item.suggestedKind ?? "expense", category, beneficiary, item.suggestedCounterpartyId ?? "", solo);
 }
 
 /** Which pair is on screen. The key keeps it there when a sync adds or removes others. */
@@ -398,9 +394,9 @@ export function SortView({
         if (!selectedCategory) return;
         if (rememberedSplit && currentCharge) {
           onSaveSplit(currentCharge.id, rememberedSplit);
-          onCategorizeMerchants([{ merchant: current.merchant, rule: ruleFor(selectedCategory, selectedBeneficiary, solo) }]);
+          onCategorizeMerchants([{ merchant: current.merchant, rule: ruleFor(current, selectedCategory, selectedBeneficiary, solo) }]);
         } else {
-          const rule = ruleFor(selectedCategory, selectedBeneficiary, solo);
+          const rule = ruleFor(current, selectedCategory, selectedBeneficiary, solo);
           onCategorizeMerchant(current.merchant, rule);
         }
         markSorted(current.merchant);
@@ -424,7 +420,7 @@ export function SortView({
 
   const commit = (category: CategoryKey | null = selectedCategory, useBatch = false) => {
     if (!current || !category) return;
-    const rule = ruleFor(category, selectedBeneficiary, solo);
+    const rule = ruleFor(current, category, selectedBeneficiary, solo);
     if (useBatch) onCategorizeMerchants([{ merchant: current.merchant, rule }]);
     else onCategorizeMerchant(current.merchant, rule);
     markSorted(current.merchant);

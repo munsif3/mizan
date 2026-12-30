@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addMonths, daysInMonth, latestMonth, monthLabel, monthOf, toISODate, toISODateOrdered } from "./dates";
-import { filterNew, transactionSignature } from "./dedupe";
+import { filterNew } from "./dedupe";
 import { formatMoney, parseAmount } from "./money";
 import { applyRules, cleanMerchant, matchRule, withRule } from "./rules";
 import type { CategoryKey, MerchantRule, MerchantRules, Transaction } from "./types";
@@ -156,9 +156,10 @@ describe("dedupe", () => {
     expect(fresh[0]!.amount).toBe(999);
   });
 
-  it("signature ignores id and note but not amount, account, or direction", () => {
-    expect(transactionSignature(txn({ id: "a", note: "x" }))).toBe(transactionSignature(txn({ id: "b" })));
-    expect(transactionSignature(txn({ account: "Weekend Visa" }))).not.toBe(transactionSignature(txn({})));
-    expect(transactionSignature(txn({ direction: "credit" }))).not.toBe(transactionSignature(txn({})));
+  it("ignores id and note but not amount, account, or direction", () => {
+    expect(filterNew([txn({ id: "a", note: "x" })], [txn({ id: "b" })])).toEqual([]);
+    for (const different of [{ amount: 1001 }, { account: "Weekend Visa" }, { direction: "credit" as const }]) {
+      expect(filterNew([txn({})], [txn({ id: "b", ...different })])).toHaveLength(1);
+    }
   });
 });

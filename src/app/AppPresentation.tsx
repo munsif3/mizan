@@ -29,6 +29,7 @@ import type {
   MonthlyCloseStep,
 } from "../domain/types";
 import { closeStateFor, monthlyCloseId, monthlyCloseState } from "../domain/monthlyClose";
+import { undoableSettlement } from "../domain/settlements";
 import { hasLocalFinancialData } from "../household/households";
 import type { ImportResult } from "../ui/ImportModal";
 import type { AccountCoverageConfirmation } from "../ui/AccountCoverageConfirm";
@@ -93,7 +94,6 @@ export type ModalState =
 
 interface UndoChange {
   label: string;
-  before: AppData;
   householdId: string;
 }
 
@@ -500,14 +500,8 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
   const closing = closingMonth
     ? { ...closeStateFor(closingMonth, closeInput), nextDate: monthlyClose.nextDate }
     : null;
-  const latestOwnSettlement = auth.status === "signed-in" && householdMeta
-    ? [...data.settlements]
-        .filter((settlement) => settlement.householdId === householdMeta.id
-          && settlement.month === currentMonth
-          && settlement.settledByUid === auth.user.uid)
-        .sort((left, right) => left.settledAt.localeCompare(right.settledAt) || left.id.localeCompare(right.id))
-        .at(-1)
-    : undefined;
+  const canUndoLastSettlement = auth.status === "signed-in" && householdMeta !== null
+    && undoableSettlement(data.settlements, householdMeta.id, currentMonth, auth.user.uid) !== null;
   const openMonthlyClose = () => {
     setClosingMonth(monthlyClose.month);
     setMonth(monthlyClose.month);
@@ -606,7 +600,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
     },
     onMarkSettled: markSettled,
     onUndoLastSettlement: undoLastSettlement,
-    canUndoLastSettlement: Boolean(latestOwnSettlement && latestOwnSettlement.amount > 0),
+    canUndoLastSettlement,
     incomeCandidates: incomeCandidateMap,
     onConfirmIncome: (item, candidate) => setIncomeConfirm({ item, ...(candidate ? { candidate } : {}) }),
     contributionCandidates: contributionCandidates.filter((candidate) =>
@@ -945,12 +939,17 @@ function WorkspaceModals({ model }: { model: AppPresentationModel }) {
           extractedRows={statementTable?.rows}
           layoutSignature={statementTable?.signature}
           presets={data.settings.csvPresets}
+          accounts={data.accounts}
+          scopedAccountId={statementAccountId}
+          householdCurrency={data.settings.currency}
+          fxRates={data.settings.fxRates}
           formatAmount={(transaction) =>
             `${transaction.direction === "credit" && !privacy ? "+" : ""}${transactionMoney(transaction, transaction.amount)}`}
-          onImport={(transactions, skipped) => ingestTransactions(transactions, {
+          onImport={(transactions, skipped, accountId) => ingestTransactions(transactions, {
             notes: skipped ? [`${skipped} CSV row${skipped === 1 ? "" : "s"} skipped.`] : [],
-            scopedAccountId: statementAccountId,
+            scopedAccountId: accountId,
           })}
+          onImportHeld={importHeldRows}
           onSavePreset={(signature, mapping) =>
             setData((previous) => ({
               ...previous,
@@ -999,6 +998,8 @@ function WorkspaceModals({ model }: { model: AppPresentationModel }) {
           customCategories={data.settings.customCategories}
           counterparties={data.settings.counterparties}
           assetHoldings={data.assetHoldings}
+          householdCurrency={data.settings.currency}
+          fxRates={data.settings.fxRates}
           onAdd={addManual}
           onForeignCash={() => setModal({ kind: "cash", task: { task: "in" } })}
           onClose={() => setModal(null)}

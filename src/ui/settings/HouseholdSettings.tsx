@@ -1,5 +1,5 @@
 import {
-  useEffect,
+  useCallback,
   useId,
   useState,
   type CSSProperties,
@@ -20,7 +20,7 @@ import {
 } from "../../domain/types";
 import { Button, IconButton, Modal } from "../bits";
 import { COMMON_CURRENCIES } from "../currencies";
-import type { RequestConfirmation } from "./shared";
+import { useDraft, useLinkedItem, type RequestConfirmation } from "./shared";
 
 export interface HouseholdSettingsProps {
   active: boolean;
@@ -47,17 +47,6 @@ function memberHasReferences(data: AppData, memberId: string): boolean {
       (contribution) => contribution.contributorMemberId === memberId,
     )
     || data.efficiencyPlans.some((plan) => benefitsMember(plan.subject.beneficiary));
-}
-
-function cloneMember(member: Member): Member {
-  return {
-    ...member,
-    portions: member.portions.map((portion) => ({
-      ...portion,
-      schedule: { ...portion.schedule },
-      window: portion.window ? { ...portion.window } : null,
-    })),
-  };
 }
 
 function MemberLifecycleDialog({
@@ -236,38 +225,27 @@ export function HouseholdSettings({
   const currenciesId = useId();
   const members = data.settings.members;
   const currency = data.settings.currency;
-  const [draftMember, setDraftMember] = useState<Member | null>(null);
+  const {
+    draft: draftMember, original: originalMember, pending, without, open, patch: patchDraft, close,
+  } = useDraft(members);
   const [editingPortionId, setEditingPortionId] = useState("");
   const [lifecycleMemberId, setLifecycleMemberId] = useState("");
-  const originalMember = draftMember
-    ? members.find((member) => member.id === draftMember.id)
-    : undefined;
 
-  useEffect(() => {
-    if (target.tab !== "household" || !target.itemId) return;
+  useLinkedItem(target, "household", useCallback((itemId) => {
     const focused = members.find((member) =>
-      member.id === target.itemId
-      || member.portions.some((portion) => portion.id === target.itemId));
-    if (focused) {
-      setDraftMember(cloneMember(focused));
-      setEditingPortionId(
-        focused.portions.some((portion) => portion.id === target.itemId)
-          ? target.itemId
-          : "",
-      );
-    }
-  }, [members, target.itemId, target.tab]);
+      member.id === itemId
+      || member.portions.some((portion) => portion.id === itemId));
+    if (!focused) return false;
+    open(focused);
+    setEditingPortionId(focused.portions.some((portion) => portion.id === itemId) ? itemId : "");
+    return true;
+  }, [members, open]));
 
-  const patchDraft = (patch: Partial<Member>) =>
-    setDraftMember((current) => current ? { ...current, ...patch } : current);
   const patchPortion = (portionId: string, patch: Partial<IncomePortion>) =>
-    setDraftMember((current) => current
-      ? {
-          ...current,
-          portions: current.portions.map((portion) =>
-            portion.id === portionId ? { ...portion, ...patch } : portion),
-        }
-      : current);
+    patchDraft((current) => ({
+      portions: current.portions.map((portion) =>
+        portion.id === portionId ? { ...portion, ...patch } : portion),
+    }));
   const addPortion = (frequency: "monthly" | "one_off" = "monthly") => {
     const portion: IncomePortion = {
       id: uid("por"),
@@ -282,9 +260,7 @@ export function HouseholdSettings({
         : { frequency: "monthly" },
       budgetTreatment: frequency === "one_off" ? "protected" : "ordinary",
     };
-    setDraftMember((current) => current
-      ? { ...current, portions: [...current.portions, portion] }
-      : current);
+    patchDraft((current) => ({ portions: [...current.portions, portion] }));
     setEditingPortionId(portion.id);
   };
   const removePortion = (portion: IncomePortion) => {
@@ -301,26 +277,21 @@ export function HouseholdSettings({
         : `${portion.label || "This income source"} will be removed when you save this member.`,
       "Delete income source",
       () => {
-        setDraftMember((current) => current
-          ? {
-              ...current,
-              portions: current.portions.filter((item) => item.id !== portion.id),
-            }
-          : current);
+        patchDraft((current) => ({ portions: current.portions.filter((item) => item.id !== portion.id) }));
         if (editingPortionId === portion.id) setEditingPortionId("");
       },
     );
   };
   const openMember = (member: Member) => {
-    setDraftMember(cloneMember(member));
+    open(member);
     setEditingPortionId("");
   };
   const closeMember = () => {
-    setDraftMember(null);
+    close();
     setEditingPortionId("");
   };
   const beginNewMember = () => {
-    setDraftMember({
+    open({
       id: uid("mem"),
       name: "New member",
       color: nextMemberColor(members),
@@ -330,9 +301,7 @@ export function HouseholdSettings({
   };
   const saveMember = () => {
     if (!draftMember?.name.trim()) return;
-    onUpdateMembers(originalMember
-      ? members.map((member) => member.id === draftMember.id ? draftMember : member)
-      : [...members, draftMember]);
+    onUpdateMembers(pending);
     closeMember();
   };
   const removeMember = (member: Member) => {
@@ -341,7 +310,7 @@ export function HouseholdSettings({
       `Delete ${member.name || "member"}?`,
       "This unused profile has no financial references and will be removed.",
       "Delete unused profile",
-      () => onUpdateMembers(members.filter((item) => item.id !== member.id)),
+      () => onUpdateMembers(without(member.id)),
     );
   };
   const openLifecycle = (memberId: string) => {

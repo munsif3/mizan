@@ -1,4 +1,4 @@
-import type { ComponentProps, CSSProperties } from "react";
+import { useState, type ComponentProps, type CSSProperties } from "react";
 import type { Phone } from "../app/usePhone";
 import { monthCompletenessLabel, type AccountCoverageRow, type MonthCompleteness } from "../domain/accountCoverage";
 import { dayLabel, fullMonthLabel, monthName } from "../domain/dates";
@@ -257,7 +257,17 @@ function SettleUpCard({
   model: HomeViewModel;
   onOpenBooks: () => void;
 }) {
+  const [saving, setSaving] = useState(false);
   if (model.solo || !model.showSettlement) return null;
+  const once = async (write: () => void | Promise<void>) => {
+    setSaving(true);
+    try { await write(); } finally { setSaving(false); }
+  };
+  const undo = model.canUndoLastSettlement && model.onUndoLastSettlement && (
+    <button type="button" className="link-button" disabled={saving} onClick={() => void once(model.onUndoLastSettlement!)}>
+      Undo last settlement
+    </button>
+  );
   const transfers = [...model.s.transfers].sort((left, right) => right.amount - left.amount);
   const transfer = transfers[0];
   return (
@@ -271,14 +281,10 @@ function SettleUpCard({
           </p>
           <div className="balance-settle-actions">
             {model.onMarkSettled && (
-              <Button variant="secondary" onClick={() => void model.onMarkSettled!(transfer)}>Mark settled</Button>
+              <Button variant="secondary" disabled={saving} onClick={() => void once(() => model.onMarkSettled!(transfer))}>Mark settled</Button>
             )}
             <button type="button" className="link-button" onClick={onOpenBooks}>See the working</button>
-            {model.canUndoLastSettlement && model.onUndoLastSettlement && (
-              <button type="button" className="link-button" onClick={() => void model.onUndoLastSettlement!()}>
-                Undo last settlement
-              </button>
-            )}
+            {undo}
             {transfers.length > 1 && (
               <button type="button" className="link-button" onClick={onOpenBooks}>+{transfers.length - 1} more</button>
             )}
@@ -287,13 +293,7 @@ function SettleUpCard({
       ) : (
         <>
           <p className="mz-display-s">You two are square.</p>
-          {model.canUndoLastSettlement && model.onUndoLastSettlement && (
-            <div className="balance-settle-actions">
-              <button type="button" className="link-button" onClick={() => void model.onUndoLastSettlement!()}>
-                Undo last settlement
-              </button>
-            </div>
-          )}
+          {undo && <div className="balance-settle-actions">{undo}</div>}
         </>
       )}
     </section>

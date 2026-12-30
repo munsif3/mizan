@@ -1,7 +1,10 @@
 import type { DocumentData } from "firebase/firestore";
 import type { Account, AppData, AssetHolding, Counterparty, CustomCategory, EfficiencyPlan, FixedCost, IncomeReceipt, Member, SharedContribution, Settlement, Transaction } from "../domain/types";
 import { cloudCollectionsToAppData, safeDocId } from "./households";
-import { planOrder, sameDocument, type StoredDocs } from "./syncPlan";
+import { onTopOf, sameDocument } from "../domain/mergeEdit";
+import { receiptId } from "../domain/income";
+import { cleanMerchant } from "../domain/rules";
+import { planOrder, type StoredDocs } from "./syncPlan";
 import type { CloudChange, CloudCollections, CloudCsvPreset, CloudMerchantRule, CloudSettings } from "./types";
 
 /** The household as Firestore documents, and back. Pure: nothing here reads or writes the cloud. */
@@ -139,6 +142,35 @@ export function householdDocs(cloud: CloudCollections, stored?: HouseholdDocs): 
     merchantRules: keyedDocs(cloud.merchantRules, (item) => safeDocId("rule", item.key), stored?.merchantRules),
     csvPresets: keyedDocs(cloud.csvPresets, (item) => safeDocId("csv", item.signature), stored?.csvPresets),
   };
+}
+
+/** The id a stored record is shown and saved under, whatever id it was stored with. */
+function readAs(name: DataCollection, id: string, stored: DocumentData): string {
+  if (name === "merchantRules") return safeDocId("rule", cleanMerchant(stored.key));
+  if (name !== "incomeReceipts") return id;
+  const { month, memberId, portionId } = stored;
+  return receiptId(String(month ?? ""), String(memberId ?? "").trim(), String(portionId ?? "").trim());
+}
+
+/**
+ * A page may be older than the version that wrote a record. Rows and fields it was
+ * not shown stay as they are stored, and so does a record nobody changed.
+ */
+export function keepUnshown(edited: HouseholdDocs, shown: HouseholdDocs, stored: HouseholdDocs): HouseholdDocs {
+  return Object.fromEntries(SNAPSHOT_DATA_COLLECTIONS.map((name) => {
+    const kept: StoredDocs = new Map();
+    for (const [id, next] of edited[name]) {
+      const [before, current] = [shown[name].get(id), stored[name].get(id)];
+      if (!before || !current) kept.set(id, next);
+      else if (!sameRecord(next, before)) kept.set(id, onTopOf(next, before, current, true));
+      else if (next[ORDER_FIELD] === before[ORDER_FIELD]) kept.set(id, current);
+      else kept.set(id, { ...current, [ORDER_FIELD]: next[ORDER_FIELD] });
+    }
+    for (const [id, current] of stored[name]) {
+      if (!edited[name].has(id) && !shown[name].has(id) && !shown[name].has(readAs(name, id, current))) kept.set(id, current);
+    }
+    return [name, kept];
+  })) as HouseholdDocs;
 }
 
 export function changedDocs(stored: HouseholdDocs, next: HouseholdDocs): DocumentChange[] {

@@ -200,7 +200,8 @@ describe("HomeView spending attribution", () => {
 
   it("wires Balance settlement recording and the append-only undo action", async () => {
     const summary = computeMonthSummary(fixture(), "2026-07", new Date(2026, 6, 15));
-    const onMarkSettled = vi.fn();
+    let saved = () => {};
+    const onMarkSettled = vi.fn(() => new Promise<void>((resolve) => { saved = resolve; }));
     const onUndoLastSettlement = vi.fn();
     container = document.createElement("div");
     document.body.append(container);
@@ -228,6 +229,12 @@ describe("HomeView spending attribution", () => {
     expect(mark).not.toBeUndefined();
     await act(async () => mark?.click());
     expect(onMarkSettled).toHaveBeenCalledWith(summary.transfers[0]);
+    // It takes a moment to save, and pressing again meanwhile does nothing.
+    expect(mark?.disabled).toBe(true);
+    await act(async () => mark?.click());
+    expect(onMarkSettled).toHaveBeenCalledTimes(1);
+    await act(async () => saved());
+    expect(mark?.disabled).toBe(false);
 
     const undo = [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find((button) => button.textContent?.trim() === "Undo last settlement");

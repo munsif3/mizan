@@ -1,3 +1,4 @@
+import { monthName } from "../domain/dates";
 import { MoneyValue } from "./bits";
 import type { HomeViewModel } from "./HomeView";
 
@@ -6,8 +7,8 @@ export function MissingAnswers({ model }: {
   model: Pick<HomeViewModel, "s" | "hasActivity" | "money" | "financialValuesHidden" | "onOpenSettings" | "onReviewQueue">;
 }) {
   const { s, hasActivity, money, financialValuesHidden: hidden, onOpenSettings, onReviewQueue } = model;
-  const { verdict, missingPay, unsorted } = s.promise;
-  if (!hasActivity || (verdict !== "unknown" && !missingPay.length)) return null;
+  const { verdict, missingPay, unsorted, unread } = s.promise;
+  if (!hasActivity || (verdict !== "unknown" && !missingPay.length && !unread.length)) return null;
   return (
     <ul className="balance-unknowns">
       {missingPay.map((pay) => (
@@ -22,6 +23,14 @@ export function MissingAnswers({ model }: {
           </button>
         </li>
       ))}
+      {unread.length > 0 && (
+        <li>
+          <span>
+            {monthName(s.month)} hasn&apos;t been read yet for {unread.length > 2 ? `${unread.length} accounts you spend from` : unread.join(" and ")}.
+            {" "}What was spent there will bring this down.
+          </span>
+        </li>
+      )}
       {verdict === "unknown" && unsorted > 0 && (
         <li>
           <span><MoneyValue formatted={money(unsorted)} hidden={hidden} /> isn&apos;t sorted yet. Some of it may only have moved between accounts.</span>

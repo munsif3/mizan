@@ -457,7 +457,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     const transactionCount = data.transactions.length;
     setSyncStatus(sync.syncing("Clearing household transactions"));
     try {
-      await saveAuthoritativeSnapshot(repository, clearTransactionHistory(data));
+      await saveAuthoritativeSnapshot(repository, clearTransactionHistory);
       clearUndo();
       resetTransientState();
       setLedgerFilters(EMPTY_LEDGER_FILTERS);
@@ -478,7 +478,7 @@ export function useHouseholdSession({ clearUndo, resetTransientState }: SessionC
     if (householdMeta.membersByUid[auth.user.uid]?.role !== "owner") throw new Error("Only a household owner can reset its data.");
     setSyncStatus(sync.syncing("Resetting household data"));
     try {
-      await saveAuthoritativeSnapshot(repository, emptyData());
+      await saveAuthoritativeSnapshot(repository, () => emptyData());
       clearUndo();
       resetTransientState();
       setMonth("");

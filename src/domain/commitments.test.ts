@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyData } from "../storage/schema";
+import { transitionCategorizeMerchant, transitionFixedCosts, transitionTransactionClassification } from "./appDataTransitions";
 import { applyCommitments, commitmentExpectedAmount, commitmentMatchedTransactions } from "./commitments";
 import { computeMonthSummary } from "./summary";
 import type { AssetHolding, FixedCost, Transaction } from "./types";
@@ -52,6 +53,23 @@ describe("recurring investment commitments", () => {
     expect(commitmentExpectedAmount(POLICY, "2026-12")).toBe(90_000);
     expect(commitmentExpectedAmount(POLICY, "2027-01")).toBe(90_003);
     expect(commitmentExpectedAmount(POLICY, "2027-02")).toBe(0);
+  });
+
+  it("keeps a one-row correction on a bill payment, and the payment stays the bill's", () => {
+    const power: FixedCost = { id: "power", label: "Power", amount: 90_000, kind: "expense", category: "housing", beneficiary: { type: "household" }, merchantMatch: ["UNION ASSURANCE"] };
+    const data = emptyData();
+    data.settings.members = [{ id: "alex", name: "Alex", color: "#111111", portions: [] }, { id: "robin", name: "Robin", color: "#222222", portions: [] }];
+    data.fixedCosts = [power];
+    data.transactions = applyCommitments([payment()], [power], []);
+    const corrected = transitionTransactionClassification(data, "payment", { category: "health", beneficiary: { type: "member", memberId: "alex" } }).data;
+    // Any later rule re-reads the whole ledger.
+    const later = transitionCategorizeMerchant(corrected, "KEELLS", { category: "food", kind: "expense", beneficiary: { type: "household" } });
+    const kept = { category: "health", beneficiary: { type: "member", memberId: "alex" }, kind: "expense" };
+    expect(later.transactions[0]).toMatchObject({ ...kept, commitmentId: "power" });
+    expect(commitmentMatchedTransactions(later.transactions, power, "2026-07")).toHaveLength(1);
+    const billGone = transitionFixedCosts(later, []).transactions[0];
+    expect(billGone).toMatchObject(kept);
+    expect(billGone?.commitmentId).toBeUndefined();
   });
 
   it("reconciles an imported installment to the holding and excludes it from spend", () => {

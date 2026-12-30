@@ -386,6 +386,34 @@ describe("SettingsModal recurring commitments", () => {
     expect(onUpdateAccounts.mock.calls[0]?.[0][0]?.match).toEqual(["1234"]);
   });
 
+  it("keeps what is being typed when a sync arrives, and saving keeps what arrived", async () => {
+    const initial = emptyData();
+    initial.settings.members = [
+      { id: "alex", name: "Alex", color: "#5b8cff", portions: [] },
+      { id: "robin", name: "Robin", color: "#ff80b5", portions: [] },
+    ];
+    initial.accounts = [{ id: "visa", label: "Visa", owner: "alex", beneficiaryDefault: "review", match: ["VISA 0001"] }];
+    const target = { tab: "accounts" as const, section: "accounts" as const, itemId: "visa" };
+    let arrive: (change: (data: AppData) => AppData) => void = () => {};
+    let latest = initial;
+    function Harness() {
+      const [data, setData] = useState<AppData>(initial);
+      arrive = setData;
+      latest = data;
+      return <SettingsModal {...baseProps(data)} target={target} onUpdateAccounts={(accounts) => setData((current) => ({ ...current, accounts }))} />;
+    }
+    await act(async () => root.render(<Harness />));
+    const name = () => container.querySelector<HTMLInputElement>('input[aria-label$=" label"]')!;
+    await enterText(name(), "Family Visa");
+
+    // The other person's import covers this account further while the editor is open.
+    const coverage = { throughDate: "2026-12-28", confirmedAt: "2026-12-29T00:00:00Z", confirmedByUid: "robin", source: "statement" as const };
+    await act(async () => arrive((data) => ({ ...data, accounts: data.accounts.map((account) => ({ ...account, coverage, match: ["VISA 0001", "VISA 0002"] })) })));
+    expect(name().value).toBe("Family Visa");
+    await act(async () => button(container, "Save account").click());
+    expect(latest.accounts).toEqual([{ ...initial.accounts[0], label: "Family Visa", coverage, match: ["VISA 0001", "VISA 0002"] }]);
+  });
+
   it("shows the inferred statement day and persists a Settings override", async () => {
     const data = emptyData();
     data.settings.members = [{ id: "owner", name: "Owner", color: "#5b8cff", portions: [] }];

@@ -71,6 +71,15 @@ describe("SortView", () => {
     return { onCategorizeMerchant, onCategorizeMerchants };
   }
 
+  it("keeps a loan payment a loan payment when it is sorted", async () => {
+    const onCategorizeMerchant = vi.fn();
+    await mount([row("loan", "CAR FINANCE", { kind: "loan_payment" })], { onCategorizeMerchant });
+    const press = (label: string) => act(async () => [...container!.querySelectorAll("button")].find((button) => button.textContent?.startsWith(label))!.click());
+    await press("Transport");
+    await press("Sort it");
+    expect(onCategorizeMerchant).toHaveBeenCalledWith("CAR FINANCE", { category: "transport", kind: "loan_payment", beneficiary: { type: "household" } });
+  });
+
   it("picks categories and members from the keyboard before committing one merchant", async () => {
     const { onCategorizeMerchant } = await mount([row("current", "UNKNOWN SHOP", { amount: 2_000 })]);
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "3" })));

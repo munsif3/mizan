@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { convertAtRate } from "../domain/fx";
 import { detectIncomeCandidates } from "../domain/incomeMatch";
 import { resolveMonthIncome } from "../domain/income";
 import type { Account, IncomePortion, Member, Transaction } from "../domain/types";
@@ -103,6 +104,44 @@ const accounts: Account[] = [{ id: "rfc", label: "NTB RFC - Sara", currency: "LK
     await act(async () => confirm.click());
     expect(onSave.mock.calls[1]?.[0][0]).toMatchObject({ amount: 1450.3, transactionId: "salary" });
     expect(onSave.mock.calls[1]?.[0][0]?.receivedCurrency).toBeUndefined();
+    await act(async () => root.unmount());
+  });
+
+  it("does not apply the rate twice when a dollar receipt is linked to a converted credit", async () => {
+    const portion: IncomePortion = {
+      id: "usd", label: "USD pay", amount: 2000, currency: "USD", taxRate: 0, taxWithheld: true, window: null,
+      schedule: { frequency: "monthly" }, budgetTreatment: "ordinary",
+    };
+    const members: Member[] = [{ id: "alex", name: "Alex", color: "#ff80b5", portions: [portion] }];
+    const accounts: Account[] = [{ id: "usd", label: "Alex USD", currency: "USD", owner: "alex", beneficiaryDefault: "review", match: [] }];
+    const credit = convertAtRate({
+      id: "credit", date: "2026-12-25", description: "SALARY", amount: 2000, category: "uncategorized", beneficiary: { type: "unassigned" },
+      account: "Alex USD", accountId: "usd", note: "", source: "imported", direction: "credit", kind: "account_credit",
+    }, "USD", 310, "LKR");
+    const receipt = {
+      id: "rcpt_2026-12_alex_usd", month: "2026-12", memberId: "alex", portionId: "usd",
+      amount: 600_000, receivedAmount: 2000, receivedCurrency: "USD", fxRate: 300,
+    };
+    const item = resolveMonthIncome(members, [receipt], "LKR", { USD: 300 }, "2026-12", new Date(2026, 11, 28)).items[0]!;
+    const onSave = vi.fn();
+    container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(
+      <IncomeConfirmModal
+        item={item} alternatives={[credit]} accounts={accounts} householdCurrency="LKR" fxRates={{ USD: 300 }}
+        money={(value) => `LKR ${value}`} currencyMoney={(value, currency) => `${currency} ${value}`}
+        onSave={onSave} onRemove={() => {}} onClose={() => {}}
+      />,
+    ));
+    const select = container.querySelector("select")!;
+    expect(select.textContent).toContain("LKR 620000");
+    await act(async () => {
+      select.value = "credit";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => [...container!.querySelectorAll("button")].find((button) => button.textContent === "Save changes")!.click());
+    expect(onSave.mock.calls[0]?.[0]).toEqual([expect.objectContaining({ amount: 620_000, transactionId: "credit" })]);
     await act(async () => root.unmount());
   });
 

@@ -11,6 +11,7 @@ import {
   type AccountCoverageConfirmation,
 } from "./AccountCoverageConfirm";
 import { Button, Modal, Tabs } from "./bits";
+import { HeldRows } from "./HeldRows";
 
 export interface ImportResult {
   imported: number;
@@ -61,49 +62,6 @@ function reviewNote(review: CoverageReview): string {
   return review.reason === "account"
     ? `${period}, but it may belong to a different account.`
     : `${period}, in a different currency from this account's setting.`;
-}
-
-/** One foreign-currency section waiting for the household's own rate. */
-function HeldRows({
-  group,
-  householdCurrency,
-  suggestedRate,
-  onConfirm,
-}: {
-  group: HeldStatementRows;
-  householdCurrency: string;
-  suggestedRate?: number;
-  onConfirm: (rate: number) => void;
-}) {
-  const [rate, setRate] = useState(suggestedRate ? String(suggestedRate) : "");
-  const value = Number(rate);
-  const count = group.transactions.length;
-  return (
-    <form
-      className="coverage-confirm"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (value > 0) onConfirm(value);
-      }}
-    >
-      <div>
-        <strong>{count} {group.currency} transaction{count === 1 ? "" : "s"} not added yet</strong>
-        <p className="muted">{group.account} doesn&apos;t print what {count === 1 ? "it was" : "they were"} worth in {householdCurrency}. Add the rate you want to use.</p>
-      </div>
-      <label className="field">
-        <span>{householdCurrency} for 1 {group.currency}</span>
-        <input
-          type="number"
-          inputMode="decimal"
-          min="0"
-          step="any"
-          value={rate}
-          onChange={(event) => setRate(event.target.value)}
-        />
-      </label>
-      <Button type="submit" variant="secondary" disabled={!(value > 0)}>Add at this rate</Button>
-    </form>
-  );
 }
 
 export function ImportModal({
@@ -358,7 +316,7 @@ export function ImportModal({
 
         {onImportHeld && result?.held?.map((group) => (
           <HeldRows
-            key={group.account}
+            key={`${group.account}|${group.currency}`}
             group={group}
             householdCurrency={householdCurrency}
             suggestedRate={fxRates[group.currency]}

@@ -18,9 +18,10 @@ import {
   type DocumentData,
   type Firestore,
   type Transaction as FirestoreTransaction,
-  type WriteBatch,
 } from "firebase/firestore";
 import type { AuthUser } from "../auth/authStore";
+import { onTopOf } from "../domain/mergeEdit";
+import { restoredSettlements } from "../domain/settlements";
 import type { AppData, Settlement, MonthlyClose } from "../domain/types";
 import { CHANGED_ELSEWHERE, failureText, type CombinedHousehold, type DataRepository, type RepositorySubscriptionOptions } from "../storage/repository";
 import { normalizeMonthlyClose } from "../domain/monthlyClose";
@@ -38,6 +39,7 @@ import {
   documentCount,
   householdDocs,
   isDocumentPath,
+  keepUnshown,
   ORDER_FIELD,
   SNAPSHOT_DATA_COLLECTIONS,
   type ConfirmedHousehold,
@@ -47,7 +49,6 @@ import {
 import { combineEdits } from "./combineEdits";
 import type {
   CloudChange,
-  CloudCollections,
   CloudSnapshotManifest,
   CloudSettings,
   HouseholdMeta,
@@ -77,7 +78,7 @@ const EDIT_REFUSED = `This household ${CHANGED_ELSEWHERE}. Reload before saving 
 // in-flight publish from another device.
 const SNAPSHOT_RETENTION_GRACE_MS = 60 * 60 * 1000;
 
-type BatchJob = (batch: WriteBatch) => void;
+type BatchJob = (batch: FirestoreTransaction) => void;
 
 /** One device's last confirmed copy of the household, as plain JSON. */
 export interface StoredHousehold extends Omit<ConfirmedHousehold, "docs"> {
@@ -192,11 +193,15 @@ function coerceProfile(value: unknown): UserProfile {
   };
 }
 
+/**
+ * In transactions, because those fail when the cloud does not answer or the day's allowance is
+ * used up. A plain batch waits for as long as that lasts, and every later save behind it.
+ */
 async function commitJobs(db: Firestore, jobs: BatchJob[], limit = BATCH_LIMIT): Promise<void> {
   for (let index = 0; index < jobs.length; index += limit) {
-    const batch = writeBatch(db);
-    for (const job of jobs.slice(index, index + limit)) job(batch);
-    await batch.commit();
+    await runTransaction(db, async (transaction) => {
+      for (const job of jobs.slice(index, index + limit)) job(transaction);
+    });
   }
 }
 
@@ -241,7 +246,9 @@ export async function createFirestoreHousehold(
     (batch) => batch.set(metaRef(db, meta.id), cleanForFirestore(meta)),
     (batch) => batch.set(userHouseholdRef(db, owner.uid, meta.id), cleanForFirestore(linkFromMeta(meta, owner.uid))),
   ]);
-  await new FirestoreHouseholdRepository(db, meta.id, owner.uid).save(appData);
+  await new FirestoreHouseholdRepository(db, meta.id, owner.uid).save({
+    ...appData, settlements: restoredSettlements(appData.settlements, [], meta.id, owner.uid),
+  });
   return meta;
 }
 
@@ -643,32 +650,39 @@ export class FirestoreHouseholdRepository implements DataRepository {
   /**
    * `basis` is the copy the edit started from. If this device has since learned of a
    * newer one, writing the edit as it stands would undo what that newer copy added.
+   * Without a basis `data` is not an edit but everything the household should hold.
    */
   save(data: AppData, basis?: AppData): Promise<void> {
     return this.inTurn(async () => {
       if (basis && (this.states.get(basis) ?? null) !== this.confirmed) throw new Error(EDIT_REFUSED);
-      await this.saveCurrent(data);
+      await this.saveCurrent(data, basis);
     });
   }
 
-  private async saveCurrent(data: AppData): Promise<void> {
+  private async saveCurrent(data: AppData, basis?: AppData): Promise<void> {
     const now = new Date().toISOString();
     const cloud = appDataToCloudCollections(data, this.uid, now);
     const { confirmed } = this;
-    if (!confirmed) {
-      await this.publishFullSnapshot(data, cloud, now);
-      return;
+    let settings = cleanForFirestore(cloud.settings) as CloudSettings;
+    let docs = householdDocs(cloud, confirmed?.docs);
+    // Records of an earlier version are written over in the current form instead.
+    if (confirmed && basis && confirmed.settings.schemaVersion === settings.schemaVersion) {
+      const shown = appDataToCloudCollections(basis, this.uid, now);
+      settings = onTopOf(settings, cleanForFirestore(shown.settings) as CloudSettings, confirmed.settings, true);
+      docs = keepUnshown(docs, householdDocs(shown, confirmed.docs), confirmed.docs);
     }
-
-    const docs = householdDocs(cloud, confirmed.docs);
-    const changed = changedDocs(confirmed.docs, docs);
-    if (changed.length + 2 > BATCH_LIMIT) {
-      await this.publishFullSnapshot(data, cloud, now);
+    // An edit never takes a settlement away; replacing the household leaves only the ones it is given.
+    if (!basis) {
+      const given = new Set(data.settlements.map((settlement) => settlement.id));
+      docs.settlements = new Map([...docs.settlements].filter(([id]) => given.has(id)));
+    }
+    const changed = confirmed && changedDocs(confirmed.docs, docs);
+    if (!confirmed || !changed || changed.length + 2 > BATCH_LIMIT) {
+      await this.publishFullSnapshot(data, settings, docs, now);
       return;
     }
 
     const root = snapshotRef(this.db, this.householdId, confirmed.revision);
-    const settings = cleanForFirestore(cloud.settings) as CloudSettings;
     const manifest = this.nextManifest(confirmed, changed.map(({ name, id }) => `${name}/${id}`), now);
     await this.commitAgainstLoadedManifest((transaction) => {
       for (const { name, id, next } of changed) {
@@ -690,11 +704,14 @@ export class FirestoreHouseholdRepository implements DataRepository {
     return { ...manifest, changes: appendChange(confirmed.changes, change) };
   }
 
-  private async publishFullSnapshot(data: AppData, cloud: CloudCollections, now: string): Promise<void> {
+  private async publishFullSnapshot(data: AppData, settings: CloudSettings, docs: HouseholdDocs, now: string): Promise<void> {
     const supersededRevision = this.confirmed?.revision ?? "";
     const revision = makeRevision();
-    const settings = cleanForFirestore(cloud.settings) as CloudSettings;
-    const docs = householdDocs(cloud);
+    // A rule or a preset names its writer, and only this person may write as themselves.
+    const stamp = { updatedAt: now, updatedBy: this.uid };
+    for (const name of ["merchantRules", "csvPresets"] as const) {
+      docs[name] = new Map([...docs[name]].map(([id, item]) => [id, { ...item, ...stamp }]));
+    }
     const jobsFor = (names: readonly DataCollection[]) => names.flatMap((name) => [...docs[name]].map(
       ([id, data]): BatchJob => (batch) => batch.set(doc(snapshotCollection(this.db, this.householdId, revision, name), id), data),
     ));

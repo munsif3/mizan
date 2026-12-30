@@ -100,6 +100,16 @@ describe("Firestore household loading", () => {
     });
   });
 
+  /** Tells `onCommit` which documents each transaction wrote or deleted. */
+  const watchTransactions = (onCommit: (paths: string[]) => void) => {
+    firestore.runTransaction.mockImplementation(async (_db: unknown, update: (transaction: unknown) => Promise<unknown>) => {
+      const paths: string[] = [];
+      const note = (ref: { path: string }) => { paths.push(ref.path); };
+      await update({ get: firestore.getDoc, set: note, update: note, delete: note });
+      onCommit(paths);
+    });
+  };
+
   it("starts every collection read concurrently and preserves collection order", async () => {
     const reads = new Map<string, Deferred<ReturnType<typeof collectionSnapshot>>>();
     firestore.getDocs.mockImplementation((ref: { path: string }) => {
@@ -248,14 +258,8 @@ describe("Firestore household loading", () => {
   });
 
   it("publishes a large replacement only after every staged snapshot batch succeeds", async () => {
-    const events: string[] = [];
-    firestore.writeBatch.mockImplementation(() => ({
-      set: vi.fn(),
-      update: vi.fn(),
-      delete: vi.fn(),
-      commit: vi.fn(async () => { events.push("batch"); }),
-    }));
-    firestore.transactionSet.mockImplementation((ref: { path: string }) => { events.push(ref.path); });
+    const commits: string[][] = [];
+    watchTransactions((paths) => { commits.push(paths); });
     const data = emptyData();
     data.transactions = Array.from({ length: 500 }, (_, index): Transaction => ({
       id: `txn-${index}`,
@@ -273,17 +277,13 @@ describe("Firestore household loading", () => {
 
     await new FirestoreHouseholdRepository(db, "household-1", "user-1").save(data);
 
-    expect(events.slice(0, -1)).toEqual(["batch", "batch"]);
-    expect(events.at(-1)).toBe("households/household-1/snapshotManifest/current");
+    expect(commits.map((paths) => paths.length)).toEqual([450, 51, 1]);
+    expect(commits.at(-1)).toEqual(["households/household-1/snapshotManifest/current"]);
   });
 
   it("copies settlements in batches small enough for the rules to look each one up", async () => {
     const batches: string[][] = [];
-    firestore.writeBatch.mockImplementation(() => {
-      const paths: string[] = [];
-      batches.push(paths);
-      return { set: (ref: { path: string }) => { paths.push(ref.path); }, update: vi.fn(), delete: vi.fn(), commit: vi.fn().mockResolvedValue(undefined) };
-    });
+    watchTransactions((paths) => { batches.push(paths); });
     const data = emptyData();
     data.settlements = Array.from({ length: 20 }, (_, index) => ({
       id: `settlement-${index}`, householdId: "household-1", month: "2026-07", fromMemberId: "a", toMemberId: "b",
@@ -297,15 +297,9 @@ describe("Firestore household loading", () => {
   });
 
   it("does not publish a manifest when a staged replacement batch fails", async () => {
-    let batchNumber = 0;
-    firestore.writeBatch.mockImplementation(() => {
-      batchNumber += 1;
-      return {
-        set: vi.fn(),
-        update: vi.fn(),
-        delete: vi.fn(),
-        commit: batchNumber === 2 ? vi.fn().mockRejectedValue(new Error("batch failed")) : vi.fn().mockResolvedValue(undefined),
-      };
+    const commits: string[][] = [];
+    watchTransactions((paths) => {
+      if (commits.push(paths) === 2) throw new Error("batch failed");
     });
     const data = emptyData();
     data.transactions = Array.from({ length: 500 }, (_, index): Transaction => ({
@@ -323,19 +317,15 @@ describe("Firestore household loading", () => {
     }));
 
     await expect(new FirestoreHouseholdRepository(db, "household-1", "user-1").save(data)).rejects.toThrow("batch failed");
-    expect(firestore.transactionSet).not.toHaveBeenCalled();
+    expect(commits.flat()).not.toContain("households/household-1/snapshotManifest/current");
   });
 
   it("prunes obsolete snapshot revisions after a full publish, keeping recent ones", async () => {
     const stale = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
     const recent = new Date().toISOString();
-    const deleted: string[] = [];
-    firestore.writeBatch.mockImplementation(() => ({
-      set: vi.fn(),
-      update: vi.fn(),
-      delete: (ref: { path: string }) => { deleted.push(ref.path); },
-      commit: vi.fn().mockResolvedValue(undefined),
-    }));
+    let deleted: string[] = [];
+    // The clean-up comes last.
+    watchTransactions((paths) => { deleted = paths; });
     firestore.getDocs.mockImplementation((ref: { path: string }) => {
       if (ref.path.endsWith("/snapshots")) {
         return Promise.resolve(collectionSnapshot([

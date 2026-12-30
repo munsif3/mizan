@@ -1,19 +1,31 @@
 import { useEffect, useMemo, useState } from "react";
 import { parseCsv } from "../import/csv";
 import { csvPresetSignature, headerSignature, inferMapping, mapCsvRows } from "../import/csvMap";
-import type { CsvMapping } from "../domain/types";
+import { matchStatementAccount } from "../domain/accounts";
+import type { HeldStatementRows } from "../domain/statementEvidence";
+import type { Account, CsvMapping } from "../domain/types";
 import { assertCsvFile } from "../security/resourceLimits";
 import { AccountCoverageConfirm, type AccountCoverageConfirmation } from "./AccountCoverageConfirm";
 import { Button, Modal } from "./bits";
+import { HeldRows } from "./HeldRows";
 import type { ImportResult } from "./ImportModal";
+
+/** Answers to "whose rows are these?" other than a registered account's id. */
+const FROM_FILE = "__file__";
+const OTHER_ACCOUNT = "__other__";
 
 export function CsvImportModal({
   file,
   extractedRows,
   layoutSignature,
   presets,
+  accounts = [],
+  scopedAccountId = "",
+  householdCurrency = "",
+  fxRates = {},
   formatAmount = (transaction) => `${transaction.direction === "credit" ? "+" : ""}${transaction.amount}`,
   onImport,
+  onImportHeld,
   onSavePreset,
   onConfirmCoverage = () => undefined,
   onClose,
@@ -29,8 +41,14 @@ export function CsvImportModal({
   /** Preset key for `extractedRows`, derived from the statement's column geometry. */
   layoutSignature?: string;
   presets: Record<string, CsvMapping>;
+  accounts?: Account[];
+  /** The account this import was started from, so nobody is asked which one it is. */
+  scopedAccountId?: string;
+  householdCurrency?: string;
+  fxRates?: Record<string, number>;
   formatAmount?: (transaction: ReturnType<typeof mapCsvRows>["transactions"][number]) => string;
-  onImport: (transactions: ReturnType<typeof mapCsvRows>["transactions"], skipped: number) => ImportResult | void;
+  onImport: (transactions: ReturnType<typeof mapCsvRows>["transactions"], skipped: number, accountId?: string) => ImportResult | void;
+  onImportHeld?: (group: HeldStatementRows, rate: number, earlier: ImportResult) => ImportResult;
   onSavePreset: (signature: string, mapping: CsvMapping) => void;
   onConfirmCoverage?: (confirmations: AccountCoverageConfirmation[]) => void;
   onClose: () => void;
@@ -39,6 +57,7 @@ export function CsvImportModal({
   const [error, setError] = useState("");
   const [mapping, setMapping] = useState<CsvMapping | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [accountChoice, setAccountChoice] = useState("");
   const fromStatement = Boolean(extractedRows?.length);
   const defaultAccount = file.name.replace(/\.(csv|pdf|html?)$/i, "");
 
@@ -82,10 +101,22 @@ export function CsvImportModal({
     return header.map((cell, index) => ({ index, label: mapping?.hasHeader && cell.trim() ? cell.trim() : `Column ${index + 1}` }));
   }, [rows, mapping?.hasHeader]);
 
+  const hasAccountColumn = mapping?.accountColumn != null;
+  const named = accounts.filter((account) => account.label.trim());
+  const guess = matchStatementAccount(defaultAccount, named);
+  // The same file may come back under another name, so its rows are known by the account they are on.
+  const choice = scopedAccountId || accountChoice
+    || (hasAccountColumn ? FROM_FILE : !named.length ? OTHER_ACCOUNT : guess.account && !guess.ambiguous ? guess.account.id : "");
+  const registered = named.find((account) => account.id === choice);
+  const label = registered?.label;
+
   const preview = useMemo(() => {
     if (!mapping || !rows.length) return null;
-    return mapCsvRows(rows, mapping, mapping.accountLabel?.trim() || defaultAccount);
-  }, [rows, mapping, defaultAccount]);
+    // An account chosen here speaks for the whole file, so it goes over what the file's own column says.
+    return label
+      ? mapCsvRows(rows, { ...mapping, accountColumn: undefined, accountLabel: label }, label)
+      : mapCsvRows(rows, choice === FROM_FILE ? mapping : { ...mapping, accountColumn: undefined }, mapping.accountLabel?.trim() || defaultAccount);
+  }, [rows, mapping, defaultAccount, label, choice]);
 
   const patch = (next: Partial<CsvMapping>) => setMapping((current) => (current ? { ...current, ...next } : current));
 
@@ -94,7 +125,7 @@ export function CsvImportModal({
     const layout = { ...mapping };
     delete layout.accountLabel;
     onSavePreset(layoutSignature || csvPresetSignature(rows, mapping.hasHeader), layout);
-    const next = onImport(preview.transactions, preview.skipped.length);
+    const next = onImport(preview.transactions, preview.skipped.length, registered?.id);
     if (next) setResult(next);
     else onClose();
   };
@@ -166,14 +197,27 @@ export function CsvImportModal({
             )}
 
             <div className="form-grid">
-              <label className="field">
-                <span>Account</span>
-                <input
-                  value={mapping.accountLabel ?? ""}
-                  placeholder="account name for these rows"
-                  onChange={(event) => patch({ accountLabel: event.target.value })}
-                />
-              </label>
+              {named.length > 0 && (
+                <label className="field">
+                  <span>Account</span>
+                  <select value={choice} disabled={Boolean(scopedAccountId)} onChange={(event) => setAccountChoice(event.target.value)}>
+                    <option value="" disabled>Choose the account</option>
+                    {hasAccountColumn && <option value={FROM_FILE}>As the file says</option>}
+                    {named.map((account) => <option key={account.id} value={account.id}>{account.label}</option>)}
+                    <option value={OTHER_ACCOUNT}>Other / unregistered</option>
+                  </select>
+                </label>
+              )}
+              {choice === OTHER_ACCOUNT && (
+                <label className="field">
+                  <span>Account name</span>
+                  <input
+                    value={mapping.accountLabel ?? ""}
+                    placeholder="account name for these rows"
+                    onChange={(event) => patch({ accountLabel: event.target.value })}
+                  />
+                </label>
+              )}
             </div>
           </div>
 
@@ -206,7 +250,7 @@ export function CsvImportModal({
 
           <div className="modal-actions">
             <Button variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button variant="primary" onClick={run} disabled={!preview || preview.transactions.length === 0}>
+            <Button variant="primary" onClick={run} disabled={!preview || preview.transactions.length === 0 || !choice}>
               Import {preview ? preview.transactions.length : 0} transaction{preview?.transactions.length === 1 ? "" : "s"}
             </Button>
           </div>
@@ -218,6 +262,15 @@ export function CsvImportModal({
             <strong>Imported {result.imported}; skipped {result.duplicates} duplicate{result.duplicates === 1 ? "" : "s"}.</strong>
             {result.needsReview ? <span>{result.needsReview} need review.</span> : <span>No review items from this import.</span>}
           </div>
+          {onImportHeld && result.held?.map((group) => (
+            <HeldRows
+              key={`${group.account}|${group.currency}`}
+              group={group}
+              householdCurrency={householdCurrency}
+              suggestedRate={fxRates[group.currency]}
+              onConfirm={(rate) => setResult(onImportHeld(group, rate, result))}
+            />
+          ))}
           {result.coverageCandidates?.length ? (
             <AccountCoverageConfirm candidates={result.coverageCandidates} onConfirm={onConfirmCoverage} />
           ) : null}

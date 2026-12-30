@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { SettingsTarget } from "../../app/settingsTarget";
 import { statementDayForAccount } from "../../domain/accountCoverage";
 import { transitionAccounts } from "../../domain/appDataTransitions";
@@ -22,7 +22,7 @@ import {
   ruleFromControls,
   type RuleBeneficiaryValue,
 } from "../ruleFields";
-import { changedTransactions, type RequestConfirmation } from "./shared";
+import { changedTransactions, useDraft, useLinkedItem, type RequestConfirmation } from "./shared";
 
 export interface AccountRuleSettingsProps {
   active: boolean;
@@ -54,19 +54,13 @@ export function AccountRuleSettings({
   const assetHoldings = data.assetHoldings;
   const categoryChoices = categoryOptions(customCategories);
   const solo = members.length === 1;
-  const [accountDraft, setAccountDraft] = useState<Account | null>(null);
+  const {
+    draft: accountDraft, original: originalAccount, pending: pendingAccounts, saved, without,
+    open: openAccount, patch: patchAccount, close: closeAccount,
+  } = useDraft(data.accounts);
   const [ruleDraft, setRuleDraft] = useState<{ merchant: string; rule: MerchantRule } | null>(null);
   const [selectedRules, setSelectedRules] = useState<string[]>([]);
   const ruleEntries = Object.entries(data.merchantRules);
-  const originalAccount = accountDraft
-    ? data.accounts.find((account) => account.id === accountDraft.id)
-    : undefined;
-  const pendingAccounts = useMemo(() => {
-    if (!accountDraft) return data.accounts;
-    return originalAccount
-      ? data.accounts.map((account) => account.id === accountDraft.id ? accountDraft : account)
-      : [...data.accounts, accountDraft];
-  }, [accountDraft, data.accounts, originalAccount]);
   const affectedAccountRows = useMemo(
     () => accountDraft
       ? changedTransactions(
@@ -77,20 +71,21 @@ export function AccountRuleSettings({
     [accountDraft, data, pendingAccounts],
   );
 
-  useEffect(() => {
-    if (target.tab !== "accounts" || !target.itemId) return;
-    const focused = data.accounts.find((account) => account.id === target.itemId);
-    if (focused) setAccountDraft({ ...focused, match: [...focused.match] });
-  }, [data.accounts, target.itemId, target.tab]);
+  const { accounts } = data;
+  useLinkedItem(target, "accounts", useCallback((itemId) => {
+    const focused = accounts.find((account) => account.id === itemId);
+    if (focused) openAccount(focused);
+    return Boolean(focused);
+  }, [accounts, openAccount]));
 
   const saveAccount = () => {
     if (!accountDraft) return;
     const apply = () => {
-      onUpdateAccounts(pendingAccounts);
-      setAccountDraft(null);
+      onUpdateAccounts(saved());
+      closeAccount();
     };
-    const matcherChanged = JSON.stringify(originalAccount?.match ?? [])
-      !== JSON.stringify(accountDraft.match);
+    const next = pendingAccounts.find((account) => account.id === accountDraft.id);
+    const matcherChanged = JSON.stringify(originalAccount?.match ?? []) !== JSON.stringify(next?.match ?? []);
     if (!matcherChanged) {
       apply();
       return;
@@ -158,7 +153,7 @@ export function AccountRuleSettings({
             </div>
             <Button
               variant="secondary"
-              onClick={() => setAccountDraft({
+              onClick={() => openAccount({
                 id: uid("acc"),
                 label: "",
                 currency,
@@ -189,7 +184,7 @@ export function AccountRuleSettings({
                     </div>
                     <Button
                       variant="secondary"
-                      onClick={() => setAccountDraft({ ...account, match: [...account.match] })}
+                      onClick={() => openAccount(account)}
                     >
                       {accountDraft?.id === account.id ? "Editing" : "Edit"}
                     </Button>
@@ -214,8 +209,7 @@ export function AccountRuleSettings({
                     aria-label={`${accountDraft.label || "Account"} label`}
                     value={accountDraft.label}
                     placeholder="Account name"
-                    onChange={(event) => setAccountDraft({
-                      ...accountDraft,
+                    onChange={(event) => patchAccount({
                       label: event.target.value,
                     })}
                   />
@@ -226,8 +220,7 @@ export function AccountRuleSettings({
                     <select
                       aria-label={`${accountDraft.label || "Account"} paid from`}
                       value={accountDraft.owner}
-                      onChange={(event) => setAccountDraft({
-                        ...accountDraft,
+                      onChange={(event) => patchAccount({
                         owner: event.target.value,
                       })}
                     >
@@ -245,8 +238,7 @@ export function AccountRuleSettings({
                     <select
                       aria-label={`${accountDraft.label || "Account"} usually for`}
                       value={accountDraft.beneficiaryDefault}
-                      onChange={(event) => setAccountDraft({
-                        ...accountDraft,
+                      onChange={(event) => patchAccount({
                         beneficiaryDefault: event.target.value as Account["beneficiaryDefault"],
                       })}
                     >
@@ -268,8 +260,7 @@ export function AccountRuleSettings({
                     list="account-currencies"
                     value={accountDraft.currency || currency}
                     placeholder={currency || "Currency"}
-                    onChange={(event) => setAccountDraft({
-                      ...accountDraft,
+                    onChange={(event) => patchAccount({
                       currency: event.target.value.toUpperCase().trim(),
                     })}
                   />
@@ -281,8 +272,7 @@ export function AccountRuleSettings({
                     type="date"
                     max={isoDateOf(new Date())}
                     value={accountDraft.coverage?.throughDate ?? ""}
-                    onChange={(event) => setAccountDraft({
-                      ...accountDraft,
+                    onChange={(event) => patchAccount({
                       coverage: event.target.value && currentUserUid
                         ? {
                             throughDate: event.target.value,
@@ -311,8 +301,7 @@ export function AccountRuleSettings({
                     onChange={(event) => {
                       const value = event.target.value;
                       const day = Math.trunc(Number(value));
-                      setAccountDraft({
-                        ...accountDraft,
+                      patchAccount({
                         ...(value && day >= 1 && day <= 28
                           ? { statementDay: day, statementDaySource: "manual" as const }
                           : { statementDay: undefined, statementDaySource: undefined }),
@@ -328,8 +317,7 @@ export function AccountRuleSettings({
                     value={accountDraft.cadence?.period ?? "monthly"}
                     onChange={(event) => {
                       const period = event.target.value as AccountCadence["period"];
-                      setAccountDraft({
-                        ...accountDraft,
+                      patchAccount({
                         cadence: period === "monthly" ? undefined : { period },
                       });
                     }}
@@ -352,8 +340,7 @@ export function AccountRuleSettings({
                     aria-label={`${accountDraft.label || "Account"} statement match text`}
                     value={accountDraft.match.join(", ")}
                     placeholder="e.g. 37xx 1234, amex"
-                    onChange={(event) => setAccountDraft({
-                      ...accountDraft,
+                    onChange={(event) => patchAccount({
                       match: event.target.value
                         .split(",")
                         .map((item) => item.trim())
@@ -383,17 +370,15 @@ export function AccountRuleSettings({
                       `${originalAccount.label || "This account"} will be removed from matching. Linked rows return to their imported account text.`,
                       "Delete account",
                       () => {
-                        onUpdateAccounts(
-                          data.accounts.filter((item) => item.id !== originalAccount.id),
-                        );
-                        setAccountDraft(null);
+                        onUpdateAccounts(without(originalAccount.id));
+                        closeAccount();
                       },
                     )}
                   >
                     Delete
                   </Button>
                 )}
-                <Button variant="secondary" onClick={() => setAccountDraft(null)}>Cancel</Button>
+                <Button variant="secondary" onClick={() => closeAccount()}>Cancel</Button>
                 <Button
                   variant="primary"
                   disabled={!accountDraft.label.trim()}

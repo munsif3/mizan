@@ -496,7 +496,9 @@ export function transitionFixedCosts(data: AppData, fixedCosts: FixedCost[]): Ap
   const retained = new Set(fixedCosts.map((commitment) => commitment.id));
   const reset = data.transactions.map((transaction) => {
     if (!transaction.commitmentId || retained.has(transaction.commitmentId)) return transaction;
-    const next: Transaction = {
+    // Without the bill its answers go too, but not a purpose or person this row was given by hand.
+    const corrected = transaction.classificationLocked && isSpendKind(transaction.kind);
+    const next: Transaction = corrected ? { ...transaction } : {
       ...transaction,
       kind: defaultKind(transaction.direction),
       category: "uncategorized",
@@ -505,7 +507,7 @@ export function transitionFixedCosts(data: AppData, fixedCosts: FixedCost[]): Ap
     delete next.commitmentId;
     delete next.holdingId;
     delete next.investmentAmount;
-    return withAccountBeneficiaryDefault(next, data.accounts, data.settings.members);
+    return corrected ? next : withAccountBeneficiaryDefault(next, data.accounts, data.settings.members);
   });
   const transactions = applyCommitments(
     applyRules(reset, data.merchantRules, data.accounts, data.settings.members),
@@ -557,28 +559,31 @@ export function transitionAssetHoldings(data: AppData, assetHoldings: AssetHoldi
   };
 }
 
+/** Two rows that are one movement between the household's own accounts, and nothing else any more. */
+function asTransfer(transactions: Transaction[], debitId: string, creditId: string): Transaction[] {
+  return transactions.map((transaction) => {
+    if (transaction.id !== debitId && transaction.id !== creditId) return transaction;
+    const next: Transaction = {
+      ...transaction,
+      kind: "internal_transfer" as MovementKind,
+      category: "uncategorized" as CategoryKey,
+      beneficiary: UNASSIGNED_BENEFICIARY,
+      classificationLocked: true,
+      linkedTransferId: transaction.id === debitId ? creditId : debitId,
+    };
+    delete next.beneficiarySource;
+    delete next.rejectedTransferIds;
+    delete next.counterpartyId;
+    delete next.holdingId;
+    delete next.commitmentId;
+    delete next.investmentAmount;
+    delete next.pocketAmount;
+    return next;
+  });
+}
+
 export function transitionConfirmTransfer(data: AppData, debitId: string, creditId: string): AppData {
-  return {
-    ...data,
-    transactions: data.transactions.map((transaction) => {
-      if (transaction.id !== debitId && transaction.id !== creditId) return transaction;
-      const next: Transaction = {
-        ...transaction,
-        kind: "internal_transfer" as MovementKind,
-        category: "uncategorized" as CategoryKey,
-        beneficiary: UNASSIGNED_BENEFICIARY,
-        classificationLocked: true,
-        linkedTransferId: transaction.id === debitId ? creditId : debitId,
-      };
-      delete next.beneficiarySource;
-      delete next.rejectedTransferIds;
-      delete next.holdingId;
-      delete next.commitmentId;
-      delete next.investmentAmount;
-      delete next.pocketAmount;
-      return next;
-    }),
-  };
+  return { ...data, transactions: asTransfer(data.transactions, debitId, creditId) };
 }
 
 export function transitionRejectTransfer(data: AppData, debitId: string, creditId: string): AppData {
@@ -596,21 +601,8 @@ export function transitionRejectTransfer(data: AppData, debitId: string, creditI
 }
 
 export function transitionSharedContribution(data: AppData, contribution: SharedContribution): AppData {
-  const transactions = data.transactions.map((transaction) =>
-    transaction.id === contribution.transferDebitTransactionId
-      || transaction.id === contribution.transferCreditTransactionId
-      ? {
-          ...transaction,
-          kind: "internal_transfer" as const,
-          category: "uncategorized" as CategoryKey,
-          beneficiary: UNASSIGNED_BENEFICIARY,
-          beneficiarySource: undefined,
-          classificationLocked: true,
-          linkedTransferId: transaction.id === contribution.transferDebitTransactionId
-            ? contribution.transferCreditTransactionId
-            : contribution.transferDebitTransactionId,
-        }
-      : transaction,
+  const transactions = asTransfer(
+    data.transactions, contribution.transferDebitTransactionId, contribution.transferCreditTransactionId,
   );
   const sharedContributions = pruneSharedContributions(
     [...data.sharedContributions.filter((item) => item.id !== contribution.id), contribution],

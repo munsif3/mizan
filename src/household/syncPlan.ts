@@ -13,18 +13,6 @@ export type StoredDocs = Map<string, DocumentData>;
 const MAX_CHANGES = 80;
 const MAX_CHANGED_DOCS = 600;
 
-/** Same content whatever order the fields arrive in: Firestore does not keep ours. */
-export function sameDocument(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
-  const a = left as Record<string, unknown>;
-  const b = right as Record<string, unknown>;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length
-    && keys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameDocument(a[key], b[key]));
-}
-
 /** Indexes of the longest strictly increasing run of the known positions. */
 function longestRising(values: Array<number | undefined>): Set<number> {
   const tails: number[] = [];

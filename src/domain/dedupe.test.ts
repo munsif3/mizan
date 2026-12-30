@@ -64,4 +64,26 @@ describe("repeat-aware imports", () => {
     expect(new Set(combined.map((row) => row.id)).size).toBe(3);
     expect(filterNew(combined, [ride(), ride(), ride()])).toEqual([]);
   });
+
+  describe("the same rows from a file with another name", () => {
+    const onCard = (overrides: Partial<Transaction> = {}) => ride({ account: "Test Card", accountId: "card", ...overrides });
+
+    it("are known by the account they were put on", () => {
+      const stored = filterNew([], [onCard({ rawAccount: "statement" }), onCard({ rawAccount: "statement" })]);
+      expect(filterNew(stored, [onCard({ rawAccount: "Test Card" }), onCard({ rawAccount: "Test Card" })])).toEqual([]);
+      expect(filterNew(stored, [onCard(), onCard(), onCard()])).toHaveLength(1);
+      expect(filterNew(stored, [onCard({ accountId: "other", account: "Other Card" })])).toHaveLength(1);
+    });
+
+    it("still keep two cards on one account apart when both are printed", () => {
+      const stored = [onCard({ rawAccount: "XXXX 1111" })];
+      expect(filterNew(stored, [onCard({ rawAccount: "XXXX 2222" })])).toHaveLength(1);
+    });
+
+    it("leave a printed match to the row it belongs to", () => {
+      const stored = [onCard({ rawAccount: "XXXX 1111" })];
+      const added = filterNew(stored, [onCard({ id: "by-hand", rawAccount: "Test Card" }), onCard({ rawAccount: "XXXX 1111" })]);
+      expect(added.map((row) => row.id)).toEqual(["by-hand"]);
+    });
+  });
 });

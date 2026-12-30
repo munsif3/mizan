@@ -1117,7 +1117,7 @@ function HomeAttentionSection({ model }: { model: HomeViewModel }) {
               : forecastIsDated
                 ? "Savings pace is read from the activity recorded so far."
                 : verdict === "unknown"
-                  ? "Whether the promise is kept isn't known yet: pay is missing, or too much is unsorted."
+                  ? "Whether the promise is kept isn't known yet: pay is missing, too much is unsorted, or an account hasn't been read."
                 : onTrack
                   ? "Savings pace is currently on target."
                   : "A small adjustment keeps the month readable."}

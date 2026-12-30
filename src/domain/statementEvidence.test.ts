@@ -148,4 +148,17 @@ describe("holdUnconvertedRows", () => {
     // A second genuine purchase of the same amount is still a new question.
     expect(holdUnconvertedRows([row(), row({ id: "again" })], evidence, [saved], "LKR").held[0]?.transactions).toHaveLength(1);
   });
+
+  it("goes by the account's own currency when the file prints none", () => {
+    const dollars = account("dollars", "", { currency: "USD" });
+    const rupees = account("rupees", "", { currency: "LKR" });
+    const typedFile = [row({ id: "usd", account: dollars.label, accountId: "dollars" }), row({ id: "lkr", account: rupees.label, accountId: "rupees" })];
+    const result = holdUnconvertedRows(typedFile, [], [], "LKR", [dollars, rupees]);
+    expect(result.ready.map((txn) => txn.id)).toEqual(["lkr"]);
+    expect(result.held).toMatchObject([{ account: dollars.label, currency: "USD", transactions: [{ id: "usd" }] }]);
+    // What the statement prints is surer than what someone chose in Settings.
+    const printed = [{ account: "BANK dollars", currency: "LKR" }];
+    expect(holdUnconvertedRows([row({ account: "BANK dollars" })], printed, [], "LKR", [dollars]).held).toEqual([]);
+    expect(holdUnconvertedRows(typedFile, [], [], "", [dollars, rupees]).held).toEqual([]);
+  });
 });

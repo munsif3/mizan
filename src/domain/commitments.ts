@@ -112,8 +112,8 @@ function applyCommitment(transaction: Transaction, commitment: FixedCost, holdin
 
 /**
  * Apply explicit commitment merchant matchers after ordinary merchant rules.
- * Locked one-row overrides win unless the row is already linked to the same
- * commitment.
+ * A one-row correction always wins: it stays the bill's payment, with the
+ * purpose and person it was given.
  */
 export function applyCommitments(
   transactions: Transaction[],
@@ -121,13 +121,12 @@ export function applyCommitments(
   holdings: AssetHolding[],
 ): Transaction[] {
   return transactions.map((transaction) => {
-    // Money in a cash pocket already has its explanation.
-    if (transaction.pocketAmount) return transaction;
+    // Money in a cash pocket already has its explanation, and so does a row someone corrected.
+    if (transaction.pocketAmount || transaction.classificationLocked) return transaction;
     const linked = transaction.commitmentId
       ? commitments.find((commitment) => commitment.id === transaction.commitmentId)
       : undefined;
     if (linked) return applyCommitment(transaction, linked, holdings);
-    if (transaction.classificationLocked) return transaction;
     const candidates = commitments
       .filter((commitment) => transactionMatchesCommitment(transaction, commitment))
       .sort((a, b) => {

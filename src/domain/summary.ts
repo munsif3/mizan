@@ -16,6 +16,7 @@ import { ledgerIndexFor } from "./ledgerIndex";
 import { seededCategory } from "./merchantSeeds";
 import { memberParticipatesInMonth, memberParticipatesOn, participatingMembersOn } from "./memberLifecycle";
 import { SPEND_KINDS } from "./movements";
+import { atThisPace, unreadSpending } from "./pace";
 import { readPromise, type MissingPay, type PromiseReading } from "./promise";
 import { netAmount } from "./transactionMath";
 import {
@@ -716,23 +717,29 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   // may answered cash: one count covers a whole trip, so it says nothing about the
   // daily pace.
   const isOnce = (txn: Transaction) => txn.pocketAmount !== undefined || txn.commitmentId !== undefined || billRows.has(txn);
-  const oncePerMonth = spendTotal(monthSpend.filter(isOnce));
-  const projectedSpend = isCurrentMonth && dayNumber
-    ? fixedSpend + oncePerMonth + ((cardSpend - oncePerMonth) / dayNumber) * totalDays
-    : totalSpend;
+  const everyday = monthSpend.filter((txn) => !isOnce(txn));
+  /** The whole month's worth of these rows, at the pace of the days that have been read. */
+  const wholeMonth = (rows: Transaction[]) => isCurrentMonth && dayNumber
+    ? spendTotal(rows.filter(isOnce))
+      + atThisPace(rows.filter((txn) => !isOnce(txn)), everyday, transactionSpendAmount, data.accounts, { month, dayNumber, totalDays })
+    : spendTotal(rows);
+  const projectedSpend = fixedSpend + wholeMonth(monthSpend);
   const projectedSaved = incomeTotal - projectedSpend;
   const projectedSaveRate = incomeTotal ? (projectedSaved / incomeTotal) * 100 : 0;
-  // The forecast carries unsorted payments forward too, so the best case has to leave out as much.
-  const unsorted = unsortedOf(monthSpend);
-  const unsortedOnce = spendTotal(unsorted.filter(isOnce));
   const promise = readPromise({
     income: incomeTotal,
     saved: projectedSaved,
     targetSaveRate,
     missingPay: missingPayIn(data, month, income.items, monthTransactions),
-    unsorted: isCurrentMonth && dayNumber
-      ? unsortedOnce + ((spendTotal(unsorted) - unsortedOnce) / dayNumber) * totalDays
-      : spendTotal(unsorted),
+    // The forecast carries unsorted payments forward too, so the best case has to leave out as much.
+    unsorted: wholeMonth(unsortedOf(monthSpend)),
+    unread: isCurrentMonth
+      ? unreadSpending(
+          monthTransactionsAll,
+          (earlier) => ledgerIndex.forMonth(earlier).filter((txn) => !apart.has(txn.category) && !isOnce(txn)),
+          transactionSpendAmount, data.accounts, month, isoDateOf(today),
+        )
+      : undefined,
   });
 
   const categoryTotals = new Map<CategoryKey, number>();

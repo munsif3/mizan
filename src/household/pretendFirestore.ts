@@ -103,14 +103,21 @@ export const firestoreModule = {
   },
   runTransaction: async (db: Connection, update: (transaction: unknown) => Promise<unknown>) => {
     answerOnly(db);
-    const writes = collecting();
-    await update({ ...writes, get: getDoc });
-    if (writes.writes.some(({ path }) => path.includes("/pack/"))) await state.stallPack;
-    commit(writes.writes);
+    // Like the real one: start over when something it read was changed before it could write.
+    for (;;) {
+      const writes = collecting();
+      const read = new Map<string, Doc | undefined>();
+      await update({ ...writes, get: (target: Ref) => { read.set(target.path, docs.get(target.path)); return getDoc(target); } });
+      if (writes.writes.some(({ path }) => path.includes("/pack/"))) await state.stallPack;
+      if ([...read].some(([path, seen]) => docs.get(path) !== seen)) continue;
+      commit(writes.writes);
+      return;
+    }
   },
   writeBatch: (db: Connection) => {
     const writes = collecting();
-    return { ...writes, commit: async () => { answerOnly(db); commit(writes.writes); } };
+    // Cut off, the real one says nothing and waits.
+    return { ...writes, commit: async () => { if (db.offline) await new Promise(() => {}); commit(writes.writes); } };
   },
   setDoc: vi.fn(), deleteDoc: vi.fn(), updateDoc: vi.fn(), deleteField: vi.fn(), serverTimestamp: vi.fn(), query: vi.fn(), where: vi.fn(),
 };

@@ -11,7 +11,8 @@ import {
   type HouseholdDocs,
 } from "./householdDocs";
 import { appDataToCloudCollections } from "./households";
-import { sameDocument, type StoredDocs } from "./syncPlan";
+import { sameDocument } from "../domain/mergeEdit";
+import type { StoredDocs } from "./syncPlan";
 import type { CloudSettings } from "./types";
 
 /** One record two people changed differently, so only they can say which is right. */

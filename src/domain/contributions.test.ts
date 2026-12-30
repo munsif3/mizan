@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { emptyData } from "../storage/schema";
+import { transitionFixedCosts, transitionSharedContribution } from "./appDataTransitions";
+import { applyCommitments } from "./commitments";
 import {
   allocateSharedContribution,
   contributionReferencesTransaction,
@@ -62,6 +65,20 @@ describe("shared contribution evidence", () => {
     expect(candidates[0]).toMatchObject({ contributorMemberId: "contributor", amount: 130_000, sameMonth: true, daysApart: 1 });
     expect(candidates[0]?.expenses.map((expense) => expense.id)).toEqual(["loan-early", "loan-late"]);
     expect(candidates[0]?.allocations).toEqual([{ expenseTransactionId: "loan-late", amount: 130_000 }]);
+  });
+
+  it("holds when the money sent was also a bill, whatever is re-read later", () => {
+    const data = emptyData();
+    data.settings.members = members;
+    data.accounts = accounts;
+    data.fixedCosts = [{ id: "share", label: "Loan share", amount: 130_000, kind: "expense", category: "housing", beneficiary: { type: "household" }, merchantMatch: ["BANK AC FT/DEBIT"] }];
+    data.transactions = applyCommitments(rows(), data.fixedCosts, []);
+    expect(data.transactions[0]).toMatchObject({ commitmentId: "share" });
+    const linked = transitionSharedContribution(data, contribution());
+    const later = transitionFixedCosts(linked, data.fixedCosts);
+    expect(later.sharedContributions).toEqual([contribution()]);
+    expect(later.transactions[0]).toMatchObject({ kind: "internal_transfer", category: "uncategorized", linkedTransferId: "owner-in" });
+    expect(later.transactions[0]).not.toHaveProperty("commitmentId");
   });
 
   it("allocates across several rows only when later recovery capacity is insufficient", () => {

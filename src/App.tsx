@@ -49,8 +49,9 @@ import {
 } from "./domain/cashPockets";
 import { changeBetween, undoLedgerChange, type LedgerChange } from "./domain/ledgerChange";
 import { directionForKind } from "./domain/movements";
-import { accountFromTexts, withoutTextTwins, type PhoneAccount, type TextFill } from "./domain/phoneTexts";
+import { accountFromTexts, phoneAccountText, withoutTextTwins, type PhoneAccount, type TextFill } from "./domain/phoneTexts";
 import { applyRules } from "./domain/rules";
+import { restoredSettlements, stillOwed, undoableSettlement } from "./domain/settlements";
 import {
   applyConfirmedPeriods,
   holdUnconvertedRows,
@@ -83,7 +84,6 @@ import {
   type SpendBeneficiary,
   type Split,
   type SharedContribution,
-  type Settlement,
   type Transaction,
 } from "./domain/types";
 import { backupRequiresPassword, parseBackup, parseEncryptedBackup, serializeBackup } from "./storage/backup";
@@ -122,7 +122,7 @@ export function importedMonthContext(transactions: Pick<Transaction, "date">[]):
 
 interface UndoChange {
   label: string;
-  before: AppData;
+  change: LedgerChange;
   householdId: string;
 }
 
@@ -217,9 +217,12 @@ export default function App() {
   const phone = usePhone(data, derived.today);
   const cash = useCash(data, phone?.reading, derived.today);
 
-  function rememberUndo(label: string) {
+  /** Make one change that "Undo last" can take back. Only what it touched goes back: an import or a payment added since stays. */
+  function changeLedger(label: string, apply: (previous: AppData) => AppData) {
+    const next = apply(data);
     setLedgerUndo(null);
-    setUndoChange({ label, before: data, householdId: householdMeta?.id ?? "" });
+    setUndoChange({ label, change: changeBetween(data, next), householdId: householdMeta?.id ?? "" });
+    setData((previous) => (previous === data ? next : apply(previous)));
   }
 
   /** The message that announces a change offers the way back for as long as it is showing. */
@@ -248,7 +251,7 @@ export default function App() {
 
   function undoLastLedgerChange() {
     if (!undoChange || undoChange.householdId !== (householdMeta?.id ?? "")) return;
-    setData(undoChange.before);
+    setData((previous) => undoLedgerChange(previous, undoChange.change));
     setNotice(`${undoChange.label} undone.`);
     setUndoChange(null);
   }
@@ -260,10 +263,8 @@ export default function App() {
   ) {
     const current = data.transactions.find((item) => item.id === id);
     if (!current) return;
-    rememberUndo(`Classification for ${current.description}`);
-    const result = transitionTransactionClassification(data, id, patch);
-    setData(result.data);
-    if (result.contributionLinkRemoved) {
+    changeLedger(`Classification for ${current.description}`, (previous) => transitionTransactionClassification(previous, id, patch).data);
+    if (transitionTransactionClassification(data, id, patch).contributionLinkRemoved) {
       setNotice("Changing this loan may remove its contribution link if the three-row evidence is no longer valid.");
     }
   }
@@ -295,8 +296,7 @@ export default function App() {
       setNotice("Choose both a purpose and who it was for before saving a merchant default.");
       return;
     }
-    rememberUndo(`Merchant rule for ${current.description}`);
-    setData((previous) => transitionRememberMerchant(previous, id));
+    changeLedger(`Merchant rule for ${current.description}`, (previous) => transitionRememberMerchant(previous, id));
     setNotice(`${current.description} will now use this purpose and who it was for by default.`);
   }
 
@@ -304,8 +304,7 @@ export default function App() {
     const current = data.transactions.find((item) => item.id === id);
     const account = data.accounts.find((item) => item.id === accountId);
     if (!current || !account) return;
-    rememberUndo(`Account for ${current.description}`);
-    setData((previous) => transitionTransactionAccount(previous, id, account));
+    changeLedger(`Account for ${current.description}`, (previous) => transitionTransactionAccount(previous, id, account));
   }
 
   function updateAccounts(accounts: Account[]) {
@@ -323,17 +322,14 @@ export default function App() {
   /**
    * Save several merchant defaults as one ledger change. Accepting a queue of
    * suggestions is a single decision from the user's side, so it takes a single
-   * undo snapshot and a single state update rather than N of each.
+   * undo and a single state update rather than N of each.
    */
   function categorizeMerchants(entries: { merchant: string; rule: MerchantRule }[]) {
     if (!entries.length) return;
-    rememberUndo(entries.length === 1
-      ? `Rule for ${entries[0]!.merchant}`
-      : `${entries.length} merchant rules`);
-    setData((previous) => entries.reduce(
-      (next, entry) => transitionCategorizeMerchant(next, entry.merchant, entry.rule),
-      previous,
-    ));
+    changeLedger(
+      entries.length === 1 ? `Rule for ${entries[0]!.merchant}` : `${entries.length} merchant rules`,
+      (previous) => entries.reduce((next, entry) => transitionCategorizeMerchant(next, entry.merchant, entry.rule), previous),
+    );
   }
 
   function categorizeMerchant(merchant: string, rule: MerchantRule) {
@@ -341,9 +337,9 @@ export default function App() {
   }
 
   function addManual(entry: ManualEntry) {
-    const { accountId, ...manualEntry } = entry;
+    const { accountId, foreign, ...manualEntry } = entry;
     const registeredAccount = accountId ? data.accounts.find((account) => account.id === accountId) : undefined;
-    const txn: Transaction = {
+    const typed: Transaction = {
       id: uid("txn"),
       source: "manual",
       direction: directionForKind(entry.kind),
@@ -352,6 +348,7 @@ export default function App() {
       account: registeredAccount?.label ?? entry.account,
       ...(registeredAccount ? { accountId: registeredAccount.id } : {}),
     };
+    const txn = foreign ? convertAtRate(typed, foreign.currency, foreign.rate, data.settings.currency) : typed;
     if (!registeredAccount && txn.beneficiarySource === "account_default") delete txn.beneficiarySource;
     if (!txn.counterpartyId) delete txn.counterpartyId;
     setData((previous) => ({
@@ -375,11 +372,10 @@ export default function App() {
           rawAccount: txn.rawAccount ?? txn.account,
         }))
       : parsed;
-    const normalized = scoped.map((txn) => normalizeFxTransaction(txn, data.settings.currency));
-    const { ready, held: newlyHeld, duplicates: heldDuplicates } = holdUnconvertedRows(
-      normalized, evidence, data.transactions, data.settings.currency,
+    const normalized = applyAccounts(scoped.map((txn) => normalizeFxTransaction(txn, data.settings.currency)), data.accounts);
+    const { ready: resolvedRows, held: newlyHeld, duplicates: heldDuplicates } = holdUnconvertedRows(
+      normalized, evidence, data.transactions, data.settings.currency, data.accounts,
     );
-    const resolvedRows = applyAccounts(ready, data.accounts);
     const linked = withoutTextTwins(data.transactions, resolvedRows);
     const defaulted = applyAccountBeneficiaryDefaults(linked, data.accounts, data.settings.members);
     const ruled = applyCommitments(
@@ -397,7 +393,7 @@ export default function App() {
     // close the gap that made an earlier one wait for review.
     const sittingEvidence = [...(earlier?.evidence ?? []), ...evidence];
     const held = newlyHeld.reduce<HeldStatementRows[]>((groups, group) => {
-      const known = groups.find((item) => item.account === group.account);
+      const known = groups.find((item) => item.account === group.account && item.currency === group.currency);
       if (!known) return [...groups, group];
       const merged = { ...known, transactions: [...known.transactions, ...filterNew(known.transactions, group.transactions)] };
       return groups.map((item) => (item === known ? merged : item));
@@ -415,7 +411,7 @@ export default function App() {
       ...resolved.review.map((period) => period.accountId),
       ...resolved.alreadyCovered,
       ...(earlier?.confirmedCoverage ?? []).map((period) => period.accountId),
-      ...applyAccounts(held.flatMap((group) => group.transactions), data.accounts).map((txn) => txn.accountId ?? ""),
+      ...held.flatMap((group) => group.transactions).map((txn) => txn.accountId ?? ""),
     ]);
     const candidates = new Map([
       ...(earlier?.coverageCandidates ?? []),
@@ -509,12 +505,17 @@ export default function App() {
       return;
     }
     const audit = { confirmedAt: new Date().toISOString(), confirmedByUid: auth.user.uid, source: "manual" as const };
-    const { imported } = ingestTransactions(fill.rows, { scopedAccountId: fill.account.id });
-    setData((previous) => ({
+    const { imported } = ingestTransactions(fill.rows, {
+      scopedAccountId: fill.account.id,
+      // Texts are only added when they are in the household's currency, whatever the account is set to.
+      evidence: [{ account: phoneAccountText(fill.key), currency: data.settings.currency }],
+    });
+    const covered = (previous: AppData): AppData => ({
       ...previous,
       accounts: previous.accounts.map((account) =>
         account.id === fill.account.id ? confirmAccountCoverage(account, fill.throughDate, audit) : account),
-    }));
+    });
+    setData(covered);
     announceChange([
       `Added ${imported} row${imported === 1 ? "" : "s"} to ${fill.account.label} from its bank texts.`,
       fill.unpriced.length ? `${fill.unpriced.length} foreign amount${fill.unpriced.length === 1 ? " was" : "s were"} left out because no text gives the ${data.settings.currency} figure; add ${fill.unpriced.length === 1 ? "it" : "them"} by hand.` : "",
@@ -522,7 +523,7 @@ export default function App() {
     ].filter(Boolean).join(" "), {
       transactions: fill.rows.filter((row) => !data.transactions.some((known) => known.id === row.id)).map((row) => ({ id: row.id, before: null })),
       assetHoldings: [],
-      accounts: data.accounts.filter((account) => account.id === fill.account.id).map((account) => ({ id: account.id, before: account })),
+      accounts: changeBetween(data, covered(data)).accounts,
     });
   }
 
@@ -731,8 +732,7 @@ export default function App() {
   function deleteRules(merchants: string[]) {
     if (!merchants.length) return;
     const label = merchants.length === 1 ? `Rule for ${merchants[0]}` : `${merchants.length} merchant rules`;
-    rememberUndo(label);
-    setData((previous) => transitionDeleteRules(previous, merchants));
+    changeLedger(label, (previous) => transitionDeleteRules(previous, merchants));
     setNotice(merchants.length === 1
       ? `Removed the rule for ${merchants[0]}; affected rows returned to review.`
       : `Removed ${merchants.length} merchant rules; affected rows returned to review.`);
@@ -741,8 +741,7 @@ export default function App() {
   function resetTransactionClassification(id: string) {
     const current = data.transactions.find((txn) => txn.id === id);
     if (!current) return;
-    rememberUndo(`Classification for ${current.description}`);
-    setData((previous) => transitionResetClassification(previous, id));
+    changeLedger(`Classification for ${current.description}`, (previous) => transitionResetClassification(previous, id));
     setNotice(`${current.description} returned to review as a one-transaction override.`);
   }
 
@@ -762,14 +761,12 @@ export default function App() {
   /** Confirm a suggested transfer pair: mark both legs internal_transfer (not spend). */
   function confirmTransfer(debitId: string, creditId: string) {
     const debit = data.transactions.find((txn) => txn.id === debitId);
-    rememberUndo(`Transfer${debit ? ` for ${debit.description}` : ""}`);
-    setData((previous) => transitionConfirmTransfer(previous, debitId, creditId));
+    changeLedger(`Transfer${debit ? ` for ${debit.description}` : ""}`, (previous) => transitionConfirmTransfer(previous, debitId, creditId));
   }
 
   function rejectTransfer(debitId: string, creditId: string) {
     const debit = data.transactions.find((txn) => txn.id === debitId);
-    rememberUndo(`Answer${debit ? ` for ${debit.description}` : ""}`);
-    setData((previous) => transitionRejectTransfer(previous, debitId, creditId));
+    changeLedger(`Answer${debit ? ` for ${debit.description}` : ""}`, (previous) => transitionRejectTransfer(previous, debitId, creditId));
   }
 
   function saveSharedContribution(contribution: SharedContribution) {
@@ -779,8 +776,7 @@ export default function App() {
       return;
     }
     const contributor = data.settings.members.find((member) => member.id === contribution.contributorMemberId);
-    rememberUndo(`Contribution from ${contributor?.name ?? "household member"}`);
-    setData((previous) => transitionSharedContribution(previous, contribution));
+    changeLedger(`Contribution from ${contributor?.name ?? "household member"}`, (previous) => transitionSharedContribution(previous, contribution));
     setContributionConfirm(null);
     setNotice(`${contributor?.name ?? "Household member"}'s ${money(contribution.amount)} contribution is linked to the loan payment.`);
   }
@@ -843,14 +839,22 @@ export default function App() {
   }
 
   async function confirmBackupImport() {
-    if (!pendingBackup || !repository) return;
-    const nextData = pendingBackup;
-    const activeRepository = repository;
+    if (!pendingBackup || !repository || auth.status !== "signed-in" || !householdMeta) return;
+    const backup = pendingBackup;
+    const { uid: restoredBy } = auth.user;
+    const householdId = householdMeta.id;
+    let takenOver = 0;
     try {
-      await saveAuthoritativeSnapshot(activeRepository, nextData);
+      await saveAuthoritativeSnapshot(repository, (household) => {
+        const settlements = restoredSettlements(backup.settlements, household.settlements, householdId, restoredBy);
+        takenOver = settlements.filter((item, index) => item.settledByUid !== backup.settlements[index]!.settledByUid).length;
+        return { ...backup, settlements };
+      });
       setPendingBackup(null);
       setUndoChange(null);
-      setNotice("Backup imported to Firestore.");
+      setNotice(`Backup imported to Firestore.${takenOver
+        ? ` ${takenOver} settlement${takenOver === 1 ? "" : "s"} someone else had recorded ${takenOver === 1 ? "is" : "are"} now recorded by you.`
+        : ""}`);
     } catch (error) {
       setNotice(`That backup file could not be imported: ${(error as Error).message}`);
     }
@@ -870,19 +874,22 @@ export default function App() {
       setNotice("Sign in to record a household settlement.");
       return;
     }
-    const record: Settlement = {
-      id: uid("settlement"),
-      householdId: householdMeta.id,
-      month: currentMonth,
-      fromMemberId: transfer.fromId,
-      toMemberId: transfer.toId,
-      amount: transfer.amount,
-      settledAt: new Date().toISOString(),
-      settledByUid: auth.user.uid,
-    };
+    const { uid: settledByUid } = auth.user;
+    const householdId = householdMeta.id;
     try {
-      await saveSettlement(record);
-      setNotice("Settlement recorded. This month’s figures were not changed.");
+      const recorded = await saveSettlement((household) => stillOwed(household, currentMonth, transfer) ? {
+        id: uid("settlement"),
+        householdId,
+        month: currentMonth,
+        fromMemberId: transfer.fromId,
+        toMemberId: transfer.toId,
+        amount: transfer.amount,
+        settledAt: new Date().toISOString(),
+        settledByUid,
+      } : null);
+      setNotice(recorded
+        ? "Settlement recorded. This month’s figures were not changed."
+        : "Nothing was recorded: what is owed has changed. Check the new amount first.");
     } catch (error) {
       setNotice(`Settlement could not be recorded: ${(error as Error).message}`);
     }
@@ -890,22 +897,14 @@ export default function App() {
 
   async function undoLastSettlement() {
     if (auth.status !== "signed-in" || !householdMeta) return;
-    const latest = [...data.settlements]
-      .filter((settlement) => settlement.householdId === householdMeta.id
-        && settlement.month === currentMonth
-        && settlement.settledByUid === auth.user.uid)
-      .sort((left, right) => left.settledAt.localeCompare(right.settledAt) || left.id.localeCompare(right.id))
-      .at(-1);
-    if (!latest || latest.amount <= 0) return;
-    const inverse: Settlement = {
-      ...latest,
-      id: uid("settlement"),
-      amount: -latest.amount,
-      settledAt: new Date().toISOString(),
-    };
+    const { uid: settledByUid } = auth.user;
+    const householdId = householdMeta.id;
     try {
-      await saveSettlement(inverse);
-      setNotice("The last settlement was undone. This month’s figures were not changed.");
+      const recorded = await saveSettlement((household) => {
+        const latest = undoableSettlement(household.settlements, householdId, currentMonth, settledByUid);
+        return latest && { ...latest, id: uid("settlement"), amount: -latest.amount, settledAt: new Date().toISOString() };
+      });
+      if (recorded) setNotice("The last settlement was undone. This month’s figures were not changed.");
     } catch (error) {
       setNotice(`Settlement undo could not be recorded: ${(error as Error).message}`);
     }

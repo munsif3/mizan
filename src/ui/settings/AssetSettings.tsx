@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback } from "react";
 import { Trash2 } from "lucide-react";
 import type { SettingsTarget } from "../../app/settingsTarget";
 import { ASSET_TYPE_OPTIONS } from "../../domain/assets";
@@ -9,7 +9,7 @@ import {
   type AssetHolding,
 } from "../../domain/types";
 import { Button, IconButton } from "../bits";
-import type { RequestConfirmation } from "./shared";
+import { useDraft, useLinkedItem, type RequestConfirmation } from "./shared";
 
 export interface AssetSettingsProps {
   active: boolean;
@@ -29,28 +29,19 @@ export function AssetSettings({
   const assetHoldings = data.assetHoldings;
   const members = data.settings.members;
   const currency = data.settings.currency;
-  const [draft, setDraft] = useState<AssetHolding | null>(null);
-  const original = draft
-    ? assetHoldings.find((holding) => holding.id === draft.id)
-    : undefined;
+  const { draft, original, pending, without, open, patch, close } = useDraft(assetHoldings);
   const displayedHoldings = draft
-    ? original
-      ? assetHoldings.map((holding) => holding.id === draft.id ? draft : holding)
-      : [...assetHoldings, draft]
+    ? pending.map((holding) => holding.id === draft.id ? draft : holding)
     : assetHoldings;
-  const patchAsset = (id: string, patch: Partial<AssetHolding>) =>
-    setDraft((current) => current?.id === id ? { ...current, ...patch } : current);
+  const patchAsset = (id: string, change: Partial<AssetHolding>) => {
+    if (draft?.id === id) patch(change);
+  };
 
-  useEffect(() => {
-    if (target.tab !== "assets" || !target.itemId) return;
-    const focused = assetHoldings.find((holding) => holding.id === target.itemId);
-    if (focused) {
-      setDraft({
-        ...focused,
-        valuations: focused.valuations.map((valuation) => ({ ...valuation })),
-      });
-    }
-  }, [assetHoldings, target.itemId, target.tab]);
+  useLinkedItem(target, "assets", useCallback((itemId) => {
+    const focused = assetHoldings.find((holding) => holding.id === itemId);
+    if (focused) open(focused);
+    return Boolean(focused);
+  }, [assetHoldings, open]));
 
   if (!active) return null;
   return (
@@ -64,7 +55,7 @@ export function AssetSettings({
         </div>
         <Button
           variant="secondary"
-          onClick={() => setDraft({
+          onClick={() => open({
             id: uid("asset"),
             label: "",
             type: "fixed_deposit",
@@ -105,10 +96,7 @@ export function AssetSettings({
                 {!editing && (
                   <Button
                     variant="secondary"
-                    onClick={() => setDraft({
-                      ...holding,
-                      valuations: holding.valuations.map((valuation) => ({ ...valuation })),
-                    })}
+                    onClick={() => open(holding)}
                   >
                     Edit
                   </Button>
@@ -304,25 +292,21 @@ export function AssetSettings({
                           `${original.label || "This holding"} will be removed. Linked transactions keep their statement evidence but lose the holding link.`,
                           "Delete holding",
                           () => {
-                            onUpdateAssetHoldings(
-                              assetHoldings.filter((item) => item.id !== original.id),
-                            );
-                            setDraft(null);
+                            onUpdateAssetHoldings(without(original.id));
+                            close();
                           },
                         )}
                       >
                         Delete
                       </Button>
                     )}
-                    <Button variant="secondary" onClick={() => setDraft(null)}>Cancel</Button>
+                    <Button variant="secondary" onClick={() => close()}>Cancel</Button>
                     <Button
                       variant="primary"
                       disabled={!holding.label.trim()}
                       onClick={() => {
-                        onUpdateAssetHoldings(original
-                          ? assetHoldings.map((item) => item.id === holding.id ? holding : item)
-                          : [...assetHoldings, holding]);
-                        setDraft(null);
+                        onUpdateAssetHoldings(pending);
+                        close();
                       }}
                     >
                       Save holding

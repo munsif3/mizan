@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { transactionDisplayCurrency } from "../domain/accounts";
 import { monthLabel } from "../domain/dates";
+import { originalFxAmount } from "../domain/fx";
 import { fxRateFor, netOf, receiptId, type PortionResolution } from "../domain/income";
 import type { IncomeCandidate } from "../domain/incomeMatch";
 import { formatMoney, normalizeCurrency, resolveIncomeCurrency } from "../domain/money";
@@ -43,19 +44,23 @@ function useIncomeConfirmationModel({
   const householdCode = normalizeCurrency(householdCurrency);
   const portionCurrency = normalizeCurrency(item.portion.currency, householdCode);
   const portionRate = fxRateFor(portionCurrency, householdCode, fxRates);
-  const resolveTransactionCurrency = (transaction?: Transaction, candidateCurrency?: string) => resolveIncomeCurrency({
-    savedCurrency: item.receipt?.receivedCurrency,
-    candidateCurrency,
-    accountCurrency: transaction ? transactionDisplayCurrency(transaction, accounts, householdCode) : undefined,
+  const resolveTransactionCurrency = (transaction: Transaction) => resolveIncomeCurrency({
+    // What was confirmed says how its own credit was paid, not how another one was.
+    savedCurrency: transaction.id === item.receipt?.transactionId ? item.receipt.receivedCurrency : undefined,
+    candidateCurrency: transaction.id === candidate?.transaction.id ? candidate.sourceCurrency : undefined,
+    accountCurrency: transactionDisplayCurrency(transaction, accounts, householdCode),
     portionCurrency,
     householdCurrency: householdCode,
-    statementAmount: transaction?.amount,
+    statementAmount: transaction.amount,
     portionAmount: item.portion.amount,
     fxRate: portionRate,
   });
+  /** What the statement printed. A credit already turned into household money keeps its original in a note. */
+  const printedAmount = (transaction: Transaction, currency: string) =>
+    originalFxAmount(transaction, currency) ?? transaction.amount;
   const initialTransaction = linkedTransaction ?? candidate?.transaction;
   const initialResolution = initialTransaction
-    ? resolveTransactionCurrency(initialTransaction, candidate?.sourceCurrency)
+    ? resolveTransactionCurrency(initialTransaction)
     : resolveIncomeCurrency({
         savedCurrency: item.receipt?.receivedCurrency,
         portionCurrency,
@@ -108,7 +113,7 @@ function useIncomeConfirmationModel({
   ).values()];
   const selectedTransaction = available.find((transaction) => transaction.id === transactionId) ?? initialTransaction;
   const selectedResolution = selectedTransaction
-    ? resolveTransactionCurrency(selectedTransaction, candidate?.transaction.id === selectedTransaction.id ? candidate.sourceCurrency : undefined)
+    ? resolveTransactionCurrency(selectedTransaction)
     : initialResolution;
   const foreignReceipt = receivedCurrency !== householdCode;
   const householdAmount = foreignReceipt ? amount * rate : amount;
@@ -118,16 +123,14 @@ function useIncomeConfirmationModel({
   });
   const currencyChoices = [...new Set([portionCurrency, selectedResolution.currency, householdCode])].filter(Boolean);
   const allocationTotal = Object.values(allocations).reduce((sum, value) => sum + (Number(value) || 0), 0);
-  const allocationDifference = selectedTransaction ? selectedTransaction.amount - allocationTotal : 0;
-  const allocationTolerance = selectedTransaction ? Math.max(0.01, Math.abs(selectedTransaction.amount) * 1e-9) : 0.01;
+  const creditAmount = selectedTransaction ? printedAmount(selectedTransaction, receivedCurrency) : 0;
+  const allocationDifference = selectedTransaction ? creditAmount - allocationTotal : 0;
+  const allocationTolerance = Math.max(0.01, Math.abs(creditAmount) * 1e-9);
   const allocationBalanced = Boolean(selectedTransaction) && Math.abs(allocationDifference) <= allocationTolerance;
 
-  const statementMoney = (transaction: Transaction, value: number) => {
-    const resolution = resolveTransactionCurrency(
-      transaction,
-      candidate?.transaction.id === transaction.id ? candidate.sourceCurrency : undefined,
-    );
-    return moneyIn(value, resolution.currency);
+  const statementMoney = (transaction: Transaction) => {
+    const { currency } = resolveTransactionCurrency(transaction);
+    return moneyIn(printedAmount(transaction, currency), currency);
   };
 
   const selectTransaction = (id: string) => {
@@ -135,18 +138,16 @@ function useIncomeConfirmationModel({
     setTransactionId(id);
     setSplitCredit(false);
     if (transaction) {
-      const currency = resolveTransactionCurrency(
-        transaction,
-        candidate?.transaction.id === transaction.id ? candidate.sourceCurrency : undefined,
-      ).currency;
+      const { currency } = resolveTransactionCurrency(transaction);
+      const credited = printedAmount(transaction, currency);
       const nextRate = fxRateFor(currency, householdCurrency, fxRates) ?? 0;
       setReceivedCurrency(currency);
       setRate(nextRate);
-      setAmount(transaction.amount);
+      setAmount(credited);
       setDate(transaction.date);
       setAllocations(Object.fromEntries(eligibleAllocationItems.map((target) => [
         target.portion.id,
-        target.portion.id === item.portion.id ? transaction.amount : 0,
+        target.portion.id === item.portion.id ? credited : 0,
       ])));
     }
   };
@@ -240,7 +241,7 @@ function IncomeConfirmationBody({ model }: { model: IncomeConfirmationModel }) {
           <div className="income-evidence">
             <span className="soft-label">From your statement</span>
             <strong>{selectedTransaction.description}</strong>
-            <small>{selectedTransaction.account} · {selectedTransaction.date} · {statementMoney(selectedTransaction, selectedTransaction.amount)}</small>
+            <small>{selectedTransaction.account} · {selectedTransaction.date} · {statementMoney(selectedTransaction)}</small>
             {onUnlinkEvidence && (
               <button type="button" className="link-button" onClick={() => onUnlinkEvidence(transactionId)}>Unlink statement evidence</button>
             )}
@@ -252,7 +253,7 @@ function IncomeConfirmationBody({ model }: { model: IncomeConfirmationModel }) {
             <select value={transactionId} onChange={(event) => selectTransaction(event.target.value)}>
               <option value="">Enter manually</option>
               {available.map((transaction) => (
-                <option key={transaction.id} value={transaction.id}>{transaction.date} · {transaction.description} · {statementMoney(transaction, transaction.amount)}</option>
+                <option key={transaction.id} value={transaction.id}>{transaction.date} · {transaction.description} · {statementMoney(transaction)}</option>
               ))}
             </select>
           </label>
