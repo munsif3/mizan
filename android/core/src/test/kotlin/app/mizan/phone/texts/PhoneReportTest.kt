@@ -300,6 +300,20 @@ class PhoneReportTest {
         assertTrue(report.missing.isEmpty())
     }
 
+    @Test fun `an account that is not ours leaves no trace, and the others stay`() {
+        val texts = listOf(
+            ntb("2026-03-01T09:00", "0xxxx1234", "1,000.00", "CR", "50,000.00"),
+            ntb("2026-03-02T09:00", "0xxxx1234", "1,000.00", "DR", "20,000.00"),
+            ntb("2026-03-02T09:10", "XXXXX234", "1,000.00", "DR", "19,000.00"),
+            ntb("2026-03-03T09:00", "0xxxx7777", "1,000.00", "CR", "90,000.00"),
+        )
+        assertEquals(1, buildReport(texts).missing.size)
+        val report = buildReport(texts, notOurs = setOf("NTB|account|1234"))
+        assertEquals(listOf("7777"), report.accounts.map { it.account.ending })
+        assertEquals(1, report.entries.size)
+        assertTrue(report.missing.isEmpty())
+    }
+
     @Test fun `three digits that fit two accounts are never guessed`() {
         val report = buildReport(listOf(
             ntb("2026-03-01T09:00", "0xxxx1234", "1,000.00", "CR", "50,000.00"),

@@ -82,12 +82,15 @@ data class PhoneReport(
 /**
  * Rebuild everything from the messages on the phone. Nothing is remembered
  * between calls, so there is no second copy of anyone's texts to protect.
+ * `notOurs` are the ids of accounts that belong to someone else, whose texts a
+ * reused phone number still receives. They are dropped before anything is counted.
  */
-fun buildReport(texts: List<BankText>): PhoneReport {
+fun buildReport(texts: List<BankText>, notOurs: Set<String> = emptySet()): PhoneReport {
     val readings = texts.filter { it.sender in BANK_SENDERS }
         .sortedBy { it.receivedAt }
         .map { it to readBankText(it) }
     val read = withKnownEndings(readings.flatMap { (_, reading) -> (reading as? Reading.Movement)?.run { listOfNotNull(entry, charge) }.orEmpty() }.distinctBy { it.id })
+        .filter { it.account.id !in notOurs }
     val notices = readings.mapNotNull { (it.second as? Reading.SecondNotice)?.notice }
 
     val checks = read.groupBy { it.account to it.balanceCurrency }.map { (key, group) -> checkBalances(key.first, key.second, inOrder(group)) }

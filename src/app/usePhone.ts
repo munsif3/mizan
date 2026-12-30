@@ -44,6 +44,8 @@ export interface Phone {
   refresh: () => Promise<void>;
   answer: (gapId: string, answer: PhoneGap["answer"]) => Promise<void>;
   setAlertFrom: (cents: number) => Promise<void>;
+  /** Someone else's account, texted to a reused number: the phone stops reading it, or reads it again. */
+  setNotOurs: (accountId: string, notOurs: boolean) => Promise<void>;
 }
 
 /**
@@ -123,6 +125,10 @@ export function usePhone(data: AppData, today: Date): Phone | null {
     setAlertFrom: async (cents) => {
       const next = (await askPhone("alertFrom", { cents })) as PhoneStatus;
       setStatus((current) => (current ? { ...current, alertFromCents: next.alertFromCents } : next));
+    },
+    setNotOurs: async (accountId, notOurs) => {
+      await askPhone("notOurs", { account: accountId, notOurs });
+      await refresh();
     },
   } : null), [status, problem, reading, refresh]);
 }

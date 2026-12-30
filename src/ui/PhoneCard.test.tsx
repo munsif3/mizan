@@ -30,7 +30,7 @@ function phone(extra: Partial<Phone> = {}): Phone {
   return {
     status: { texts: "allowed", alertFromCents: 400_000, openedFromAlert: false }, problem: "", reading: reading(),
     refresh: vi.fn(async () => undefined), allowTexts: vi.fn(async () => undefined), openSettings: vi.fn(),
-    answer: vi.fn(async () => undefined), setAlertFrom: vi.fn(async () => undefined), ...extra,
+    answer: vi.fn(async () => undefined), setAlertFrom: vi.fn(async () => undefined), setNotOurs: vi.fn(async () => undefined), ...extra,
   };
 }
 const money = (value: number) => `LKR ${value.toLocaleString("en-US")}`;
@@ -118,5 +118,23 @@ describe("PhoneModal", () => {
     expect(onLink).toHaveBeenCalledTimes(1);
     await type("Ask me about movements from", "50000");
     expect(value.setAlertFrom).toHaveBeenCalledWith(5_000_000);
+  });
+
+  it("leaves out an account that is not theirs, and brings it back", async () => {
+    const open = async (notOurs?: string[]) => {
+      const onLink = vi.fn();
+      const value = phone({ reading: reading({ links: new Map(), report: { ...reading().report, notOurs } }) });
+      await display(<PhoneModal phone={value} accounts={[]} money={money} currencyMoney={(amount, currency) => `${currency} ${amount}`} hidden={false} onLink={onLink} onAdd={vi.fn()} onClose={vi.fn()} />);
+      return { value, onLink };
+    };
+    await open();
+    expect(text()).not.toContain("Not ours");
+    const { value, onLink } = await open(["People's|account|77"]);
+    await type("Which account is NTB account ending 2222?", "not-ours");
+    expect(value.setNotOurs).toHaveBeenCalledWith("NTB|account|2222", true);
+    expect(onLink).not.toHaveBeenCalled();
+    expect(text()).toContain("People's account ending 77Not yours, so its texts are left out");
+    await click("Bring back");
+    expect(value.setNotOurs).toHaveBeenLastCalledWith("People's|account|77", false);
   });
 });

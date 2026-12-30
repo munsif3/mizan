@@ -1,11 +1,12 @@
 import { dayLabel, isoDateOf, monthName } from "../domain/dates";
-import { phoneAccountId, phoneAccountName, phoneAccountText, type PhoneAccount } from "../domain/phoneTexts";
+import { phoneAccountId, phoneAccountName, phoneAccountOf, phoneAccountText, type PhoneAccount } from "../domain/phoneTexts";
 import type { Account } from "../domain/types";
 import { gapDates, gapSentence, type PhoneProps } from "./PhoneCard";
 import { Button, MoneyValue, Modal } from "./bits";
 
 /** Not an account id, which always starts with "acc". */
 const NEW = "new";
+const NOT_OURS = "not-ours";
 const ALERT_CHOICES = [4_000, 10_000, 25_000, 50_000, 100_000];
 
 /** Everything the texts say that the ledger does not, and which account each one belongs to. */
@@ -32,6 +33,12 @@ export function PhoneModal({
     report.accounts.filter((account) => account.ending).map((account) => [phoneAccountId(account), account]),
   ).values()];
   const alertFrom = status.alertFromCents / 100;
+  const setNotOurs = (id: string, notOurs: boolean) => void phone.setNotOurs(id, notOurs).catch(() => undefined);
+  function choose(key: PhoneAccount, choice: string) {
+    if (choice === NEW) onAdd(key);
+    else if (choice === NOT_OURS) setNotOurs(phoneAccountId(key), true);
+    else onLink(choice, phoneAccountText(key));
+  }
 
   return (
     <Modal title="From your bank texts" onClose={onClose} wide>
@@ -89,18 +96,28 @@ export function PhoneModal({
                     <select
                       aria-label={`Which account is ${phoneAccountName(key)}?`}
                       value=""
-                      onChange={(event) => (event.target.value === NEW ? onAdd(key) : onLink(event.target.value, phoneAccountText(key)))}
+                      onChange={(event) => choose(key, event.target.value)}
                     >
                       <option value="" disabled>Which account?</option>
                       {accounts.filter((account) => account.label.trim()).map((account) => (
                         <option key={account.id} value={account.id}>{account.label}</option>
                       ))}
                       <option value={NEW}>Add as a new account</option>
+                      {report.notOurs && <option value={NOT_OURS}>Not ours, leave it out</option>}
                     </select>
                   )}
                 </li>
               );
             })}
+            {report.notOurs?.map((id) => (
+              <li key={id}>
+                <div>
+                  <strong>{phoneAccountName(phoneAccountOf(id))}</strong>
+                  <span>Not yours, so its texts are left out</span>
+                </div>
+                <Button variant="secondary" size="compact" onClick={() => setNotOurs(id, false)}>Bring back</Button>
+              </li>
+            ))}
           </ul>
           <label className="field">
             <span>Ask me about movements from</span>

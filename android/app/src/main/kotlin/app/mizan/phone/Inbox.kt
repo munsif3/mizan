@@ -35,5 +35,5 @@ fun readPhone(context: Context, now: Long = System.currentTimeMillis()): PhoneRe
             texts += BankText(cursor.getString(0).orEmpty(), cursor.getLong(1), cursor.getString(2).orEmpty())
         }
     }
-    return buildReport(texts)
+    return buildReport(texts, Answers(context).notOurs)
 }

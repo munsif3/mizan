@@ -69,6 +69,9 @@ describe("the phone's report", () => {
     expect(readPhoneReport({ ...value, entries: [...value.entries, { ...value.entries[0], kind: "new-kind" }] })).toBeNull();
     expect(readPhoneReport({ ...value, entries: [{ ...value.entries[0], cents: 1.5 }] })).toBeNull();
     expect(readPhoneReport({ ...value, missing: undefined })).toBeNull();
+    expect(readPhoneReport({ ...value, notOurs: [1] })).toBeNull();
+    // An app from before accounts could be left out still works.
+    expect(readPhoneReport({ ...value, notOurs: undefined })).not.toBeNull();
     expect(readPhoneReport(null)).toBeNull();
   });
 });

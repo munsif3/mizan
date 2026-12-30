@@ -64,6 +64,8 @@ export interface PhoneReport {
   missing: PhoneGap[];
   accounts: PhoneAccount[];
   banks: { bank: string; lastTextAt: number; unreadAt: number[] }[];
+  /** Ids of accounts whose texts the phone leaves out. Absent when the app is too old to do that. */
+  notOurs?: string[];
 }
 
 const ISO_DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -100,10 +102,16 @@ export function readPhoneReport(value: unknown): PhoneReport | null {
     const rows = raw[name];
     return Array.isArray(rows) && rows.every((row) => Boolean(row) && typeof row === "object" && valid(row as Raw));
   });
-  return complete ? (value as PhoneReport) : null;
+  const notOurs = raw.notOurs === undefined || (Array.isArray(raw.notOurs) && raw.notOurs.every(isText));
+  return complete && notOurs ? (value as PhoneReport) : null;
 }
 
 export const phoneAccountId = (key: PhoneAccountKey): string => `${key.bank}|${key.type}|${key.ending}`;
+
+export function phoneAccountOf(id: string): PhoneAccountKey {
+  const [bank = "", type, ending = ""] = id.split("|");
+  return { bank, type: type === "card" ? "card" : "account", ending };
+}
 
 export function phoneAccountName(key: PhoneAccountKey): string {
   return `${key.bank} ${key.type}${key.ending ? ` ending ${key.ending}` : ""}`;

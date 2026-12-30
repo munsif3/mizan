@@ -6,7 +6,7 @@ import java.time.Instant
  * What the page is allowed to see: amounts, dates, shops and account endings.
  * Message wording, senders and balances have no field here, so they cannot leak.
  */
-fun PhoneReport.toJson(since: Long, answers: Map<String, String> = emptyMap()): String {
+fun PhoneReport.toJson(since: Long, answers: Map<String, String> = emptyMap(), notOurs: Set<String> = emptySet()): String {
     val shown = entries.filter { it.receivedAt >= since }
     return json(
         "entries" to shown.map { entry ->
@@ -32,6 +32,7 @@ fun PhoneReport.toJson(since: Long, answers: Map<String, String> = emptyMap()): 
             )
         },
         "banks" to banks.map { json("bank" to it.bank.label, "lastTextAt" to it.lastTextAt, "unreadAt" to it.unreadAt) },
+        "notOurs" to notOurs.sorted(),
     ).text
 }
 

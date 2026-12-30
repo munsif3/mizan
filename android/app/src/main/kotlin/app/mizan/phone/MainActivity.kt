@@ -236,7 +236,7 @@ class MainActivity : ComponentActivity() {
                 answers.startAlerts(System.currentTimeMillis())
                 val since = request.optLong("since", 0)
                 worker.execute {
-                    val report = runCatching { readPhone(this).toJson(since, answers.all()) }
+                    val report = runCatching { readPhone(this).toJson(since, answers.all(), answers.notOurs) }
                     runOnUiThread { report.fold(reply::ok) { reply.fail("not-read") } }
                 }
             }
@@ -245,6 +245,12 @@ class MainActivity : ComponentActivity() {
                 val answer = request.optString("answer").ifEmpty { null }
                 if (!id.matches(Regex("[0-9a-f]{20}")) || answer !in setOf(null, "known", "unknown")) return reply.fail("not-valid")
                 answers.answer(id, answer)
+                reply.ok()
+            }
+            "notOurs" -> {
+                val account = request.optString("account")
+                if (!account.matches(Regex("""[A-Za-z']{2,20}\|(account|card)\|\d{2,4}"""))) return reply.fail("not-valid")
+                answers.setNotOurs(account, request.optBoolean("notOurs"))
                 reply.ok()
             }
             "alertFrom" -> {

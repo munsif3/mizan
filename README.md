@@ -157,6 +157,8 @@ the Sri Lankan banks listed in `Model.kt`; other banks need a format added (see 
 - When a balance changes by LKR 4,000 or more and no text explains it, Mizan asks you about it. You can
   change that amount under your bank texts. It stays quiet when your statements already add up to the change.
   A bank whose texts leave out the balance cannot be checked this way.
+- A reused phone number can still receive a stranger's bank texts. Mark that account as not yours under your
+  bank texts, and the phone leaves it out of everything.
 
 To build it, install JDK 17 or newer and the Android SDK, copy `android/mizan.properties.example` to
 `android/mizan.properties`, and fill in the address of your published Mizan. Google sign-in also needs the app's package name and

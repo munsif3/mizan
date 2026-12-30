@@ -27,6 +27,13 @@ class Answers(context: Context) {
         if (answer == null) remove(ANSWER + id) else putString(ANSWER + id, answer)
     }
 
+    /** Accounts of someone whose number this once was. Their texts are left out of everything. */
+    val notOurs: Set<String> get() = store.all.keys.filter { it.startsWith(NOT_OURS) }.map { it.removePrefix(NOT_OURS) }.toSet()
+
+    fun setNotOurs(account: String, notOurs: Boolean) = store.edit {
+        if (notOurs) putBoolean(NOT_OURS + account, true) else remove(NOT_OURS + account)
+    }
+
     fun alerted(id: String): Boolean = store.getBoolean(ALERTED + id, false)
 
     fun rememberAlert(id: String) = store.edit { putBoolean(ALERTED + id, true) }
@@ -36,5 +43,6 @@ class Answers(context: Context) {
         const val ALERT_FROM = "alertFromCents"
         const val ANSWER = "answer:"
         const val ALERTED = "alerted:"
+        const val NOT_OURS = "notOurs:"
     }
 }

@@ -22,7 +22,10 @@ enum class Kind { PURCHASE, CASH, TRANSFER, CARD_PAYMENT, FEE, INTEREST, REVERSA
 data class BankText(val sender: String, val receivedAt: Long, val body: String)
 
 /** `ending` is the last digits the bank prints, or "" when a text does not say which account. */
-data class AccountKey(val bank: Bank, val type: AccountType, val ending: String)
+data class AccountKey(val bank: Bank, val type: AccountType, val ending: String) {
+    /** The same id the page makes from these three (`phoneAccountId`). */
+    val id: String get() = "${bank.label}|${type.name.lowercase()}|$ending"
+}
 
 /** One movement of money a text describes. Amounts are exact cents. */
 data class Entry(
