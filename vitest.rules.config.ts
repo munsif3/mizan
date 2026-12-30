@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/firestore.rules.test.ts"],
-    testTimeout: 15_000,
+    // The longest takes 4 seconds here, and GitHub's machines can be several times slower.
+    testTimeout: 45_000,
   },
 });
