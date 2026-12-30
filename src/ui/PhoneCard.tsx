@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Phone } from "../app/usePhone";
 import { dayLabel, isoDateOf, monthName } from "../domain/dates";
-import { phoneAccountId, phoneAccountName, type PhoneGap } from "../domain/phoneTexts";
+import { isLongGap, phoneAccountId, phoneAccountName, type PhoneGap } from "../domain/phoneTexts";
 import { Button, MoneyValue } from "./bits";
 
 /** Balance mentions this many at most; the rest wait in the list, so a bad month cannot become a wall. */
@@ -20,12 +20,9 @@ function when(at: number): string {
 }
 
 export function gapSentence(gap: PhoneGap, money: (value: number) => string, hidden: boolean) {
-  return (
-    <>
-      {gap.approximate ? "About " : ""}<MoneyValue formatted={money(gap.cents / 100)} hidden={hidden} />{" "}
-      {gap.direction === "out" ? "left" : "arrived in"} {phoneAccountName(gap)}.
-    </>
-  );
+  const amount = <MoneyValue formatted={money(gap.cents / 100)} hidden={hidden} />;
+  if (isLongGap(gap)) return <>{phoneAccountName(gap)} went {gap.direction === "out" ? "down" : "up"} by {amount} in all.</>;
+  return <>{gap.approximate ? "About " : ""}{amount} {gap.direction === "out" ? "left" : "arrived in"} {phoneAccountName(gap)}.</>;
 }
 
 export function gapDates(gap: PhoneGap): string {
@@ -66,7 +63,9 @@ export function PhoneQuestion({ phone, money, hidden, onOpen }: PhoneCardProps) 
         {gapDates(gap)}.{" "}
         {gap.answer === "unknown"
           ? `Call ${gap.bank} on the number printed on your card or passbook.`
-          : "The balance changed, and no text or statement says why."}
+          : isLongGap(gap)
+            ? "No text came in between, so this is the total of everything that moved, not one payment. The statement will show each one."
+            : "The balance changed, and no text or statement says why."}
       </p>
       <div className="balance-action-buttons">
         <Button variant="primary" onClick={() => void answer(gap, "known")}>

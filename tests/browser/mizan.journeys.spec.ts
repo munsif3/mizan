@@ -1050,6 +1050,90 @@ test("recognises rent and a changing bill paid to the same account", async ({ pa
   await expect(page.locator(".transactions-page, main").first()).toContainText(/1,310(\.00)? spent in 2 rows/);
 });
 
+test("judges a month only once it is sorted, and keeps roof work apart from the promise", async ({ page }, testInfo) => {
+  await setupSoloHousehold(page, testInfo);
+  await addAccounts(page, [{ label: "Everyday Checking" }]);
+  const now = new Date();
+  const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 10);
+  const date = `10/${String(lastMonth.getMonth() + 1).padStart(2, "0")}/${lastMonth.getFullYear()}`;
+  await openView(page, "Ledger");
+  await activate(page.locator(".page-actions").getByRole("button", { name: "Import activity" }));
+  await activate(page.getByRole("dialog", { name: "Import" }).getByRole("tab", { name: "CSV export" }));
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "roof.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "Date,Description,Amount,Account",
+      `${date},CORNER TABLE,3000.00,Everyday Checking`,
+      `${date},TILES AND BEAMS,2500.00,Everyday Checking`,
+      `${date},FROM ROBIN,-1500.00,Everyday Checking`,
+    ].join("\n")),
+  });
+  const csvDialog = page.getByRole("dialog", { name: "Import CSV" });
+  await activate(csvDialog.getByRole("button", { name: /^Import 3 transactions/ }));
+  await activate(csvDialog.getByRole("button", { name: "Close", exact: true }));
+  await waitForCloudSave(page);
+
+  // Balance opens on the month that needs reading, which may already be this one.
+  const showLastMonth = async () => {
+    const headline = page.locator(".balance-instrument h1");
+    await expect(headline).toBeVisible();
+    if (await headline.getByText("hasn't been measured yet").count()) await activate(page.getByRole("button", { name: "Previous month", exact: true }));
+  };
+  await openView(page, "Balance");
+  await showLastMonth();
+  const headline = page.locator(".balance-instrument h1");
+  await expect(headline).toContainText("Not known yet");
+  await expect(page.locator(".balance-unknowns")).toContainText("5,500");
+  await assertNoSeriousAxeViolations(page);
+  await capture(page, testInfo, "not-known-yet");
+  await openView(page, "Trend");
+  await expect(page.locator(".history-bar.unknown")).toHaveCount(1);
+  await capture(page, testInfo, "trend-not-known-yet");
+
+  await activate(page.getByRole("button", { name: "Settings", exact: true }));
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await selectSettingsTab(settings, "categories", "Categories & people");
+  await activate(settings.getByRole("button", { name: "Add category" }));
+  await enterText(settings.getByLabel("New category name"), "Roof work");
+  await settings.getByRole("checkbox", { name: "Keep apart from the promise" }).check();
+  await capture(page, testInfo, "keep-apart-setting");
+  await activate(settings.getByRole("button", { name: "Close Settings" }));
+  await waitForCloudSave(page);
+
+  await openView(page, "Ledger");
+  for (const [description, control, option] of [
+    ["CORNER TABLE", "Category for CORNER TABLE", "Dining"],
+    ["TILES AND BEAMS", "Category for TILES AND BEAMS", "Roof work"],
+    ["FROM ROBIN", "Given for: FROM ROBIN", "Given for Roof work"],
+  ] as const) {
+    const drawer = await openTransaction(page, description);
+    await chooseOption(drawer.getByLabel(control), { label: option });
+    await activate(drawer.getByRole("button", { name: `Close ${description}` }));
+  }
+  await waitForCloudSave(page);
+  await page.reload();
+  await waitForWorkspace(page);
+
+  await openView(page, "Balance");
+  await showLastMonth();
+  await expect(headline).toContainText(/750(\.00)?\s*ahead of your promise/);
+  await expect(page.locator(".balance-unknowns")).toHaveCount(0);
+  const figures = page.locator(".balance-apart-card .apart-figures");
+  await expect(figures).toContainText(/Paid so far\D*2,500.*Given for it\D*1,500.*Paid by you\D*1,000/);
+  await assertNoSeriousAxeViolations(page);
+  await capture(page, testInfo, "kept-apart");
+  if (testInfo.project.name === "mobile-light") {
+    for (const width of [320, 384]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const scale of [1, 1.5, 2]) expect(await overflowAt(page, scale)).toEqual([]);
+    }
+  }
+  await openView(page, "Trend");
+  await expect(page.locator(".history-bar.unknown")).toHaveCount(0);
+  await expect(page.locator(".history-apart .apart-figures")).toContainText(/Paid by you\D*1,000/);
+  await assertNoSeriousAxeViolations(page);
+  await capture(page, testInfo, "trend-kept-apart");
+});
+
 test("fits every screen width with the phone's text enlarged", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.startsWith("mobile-light"), "The widths are set here, so one project is enough.");
   await setupSoloHousehold(page, testInfo);

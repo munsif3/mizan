@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, RotateCcw, Scissors, Search, SlidersHorizontal, Trash2 } from "lucide-react";
 import { ownerOfTransaction } from "../domain/accounts";
-import { categoryOptions } from "../domain/categories";
+import { apartKeys, categoryOptions } from "../domain/categories";
 import { contributionReferencesTransaction } from "../domain/contributions";
 import { dayLabel, monthLabel } from "../domain/dates";
 import { kindAllowedFor, kindNeedsCategory, kindNeedsCounterparty, movementInfo, MOVEMENT_OPTIONS } from "../domain/movements";
@@ -105,6 +105,8 @@ function useTransactionsViewModel({
     ? { label: "Cancelled charge", badge: "Cancelled" }
     : movementInfo(txn.kind);
   const allOptions = categoryOptions(customCategories);
+  const apart = apartKeys(customCategories);
+  const apartOptions = allOptions.filter((option) => apart.has(option.key));
   const configuredAccounts = accounts.filter((account) => account.label.trim());
   // One-member households have no "for whom?" axis: it resolves to that member.
   const solo = members.length === 1;
@@ -234,6 +236,16 @@ function useTransactionsViewModel({
           ))}
         </select>
       )}
+      {txn.kind === "account_credit" && apartOptions.length > 0 && (
+        <select
+          aria-label={`Given for: ${txn.description}`}
+          value={apart.has(txn.category) ? txn.category : "uncategorized"}
+          onChange={(event) => onSetCategory(txn.id, event.target.value as CategoryKey)}
+        >
+          <option value="uncategorized">Not given for anything</option>
+          {apartOptions.map((option) => <option key={option.key} value={option.key}>Given for {option.label}</option>)}
+        </select>
+      )}
       {isSpend(txn) && !solo && (
         <span className="beneficiary-control">
           <select
@@ -339,7 +351,7 @@ function useTransactionsViewModel({
     filters, onFiltersChange, money, transactionMoney, financialValuesHidden, solo,
     onResetClassification, onUnlinkCommitment,
     onSplit, onRemove, onOpenImport, onAddTransaction, linkedIncome,
-    allOptions, accountFilter, setAccountFilter, movementFilter, setMovementFilter,
+    allOptions, apart, accountFilter, setAccountFilter, movementFilter, setMovementFilter,
     filtersOpen, setFiltersOpen, setSelectedTransactionId,
     pendingDelete, setPendingDelete, accountsInMonth, categoryLabel,
     beneficiaryLabel, counterpartyName, visible, beneficiaryFilterLabel, payerFilterLabel,
@@ -360,6 +372,7 @@ function byDay(rows: Transaction[]): { date: string; rows: Transaction[] }[] {
 /** What a row is, in as few words as it takes. A row that still needs an answer says so. */
 function RowPurpose({ txn, model }: { txn: Transaction; model: TransactionsViewModel }) {
   if (needsClassificationReview(txn)) return <b className="needs-sorting">Needs sorting</b>;
+  if (txn.kind === "account_credit" && model.apart.has(txn.category)) return <>Given for {model.categoryLabel(txn.category)}</>;
   if (!kindNeedsCategory(txn.kind)) return <>{model.movementOf(txn).label}</>;
   return <>{model.categoryLabel(txn.category)}</>;
 }

@@ -5,7 +5,8 @@ import { Button, MoneyValue } from "./bits";
 
 export interface MonthlyReceiptProps {
   month: string;
-  saved: number;
+  /** Null while what is missing could still change it. */
+  saved: number | null;
   saveRate: number;
   sortedCount: number;
   /** Why the month is still provisional, or "" when every account is covered. */
@@ -37,7 +38,7 @@ export function MonthlyReceipt({
   const rows = `${sortedCount} row${sortedCount === 1 ? "" : "s"}`;
   const shareableText = [
     `${name} is closed.`,
-    `Saved: ${money(saved)} (${percent(saveRate)}).`,
+    saved === null ? "What was saved isn't known yet." : `Saved: ${money(saved)} (${percent(saveRate)}).`,
     provisionalReason ? `Still provisional: ${provisionalReason}.` : "Every account is covered.",
     ...(sortedCount ? [`Sorted: ${rows}.`] : []),
     ...(committedMonthlySavings > 0 ? [`Decided: save ${money(committedMonthlySavings)} a month.`] : []),
@@ -63,8 +64,8 @@ export function MonthlyReceipt({
         </p>
 
         <div className="monthly-receipt-stats" aria-label={`${name} results`}>
-          <div><span>Saved</span><strong><MoneyValue formatted={money(saved)} hidden={financialValuesHidden} /></strong></div>
-          <div><span>Save rate</span><strong>{percent(saveRate)}</strong></div>
+          <div><span>Saved</span><strong>{saved === null ? "Not known yet" : <MoneyValue formatted={money(saved)} hidden={financialValuesHidden} />}</strong></div>
+          {saved !== null && <div><span>Save rate</span><strong>{percent(saveRate)}</strong></div>}
           {sortedCount > 0 && <div><span>Sorted</span><strong>{rows}</strong></div>}
           {committedMonthlySavings > 0 && (
             <div>

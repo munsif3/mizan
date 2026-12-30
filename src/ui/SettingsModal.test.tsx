@@ -573,6 +573,23 @@ describe("SettingsModal recurring commitments", () => {
     expect(button(container, "Delete selected").disabled).toBe(true);
   });
 
+  it("keeps a category apart from the promise, and puts it back without leaving a blank behind", async () => {
+    const data = emptyData();
+    data.settings.customCategories = [{ id: "roof", label: "Roof", color: "#111111" }, { id: "pets", label: "Pets", color: "#222222" }];
+    const onUpdateCustomCategories = vi.fn();
+    const render = () => act(async () => root.render(
+      <SettingsModal {...baseProps(data)} target={{ tab: "categories" }} onUpdateCustomCategories={onUpdateCustomCategories} />,
+    ));
+    const tick = () => act(async () => container.querySelector<HTMLInputElement>('.member-row input[type="checkbox"]')!.click());
+    await render();
+    await tick();
+    expect(onUpdateCustomCategories).toHaveBeenLastCalledWith([{ id: "roof", label: "Roof", color: "#111111", apart: true }, data.settings.customCategories[1]]);
+    data.settings.customCategories = onUpdateCustomCategories.mock.lastCall![0];
+    await render();
+    await tick();
+    expect(onUpdateCustomCategories.mock.lastCall![0]).toStrictEqual([{ id: "roof", label: "Roof", color: "#111111" }, { id: "pets", label: "Pets", color: "#222222" }]);
+  });
+
   it("keeps household summaries compact and discards a cancelled member draft", async () => {
     const data = emptyData();
     data.settings.currency = "LKR";

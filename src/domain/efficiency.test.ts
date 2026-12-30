@@ -96,6 +96,19 @@ describe("computeEfficiencySnapshot", () => {
     expect(recurring.every((item) => item.currentMonthlyCost < 5_000)).toBe(true);
   });
 
+  it("never questions what is kept apart, such as work on a house", () => {
+    const data = household();
+    for (const month of ["2026-03", "2026-04", "2026-05", "2026-06", "2026-07"]) {
+      data.transactions.push(transaction(month, `${month}-10`, "BUILDER", 100, "custom:roof"));
+    }
+    const advice = (apart?: true) => {
+      data.settings.customCategories = [{ id: "roof", label: "Roof", color: "#111111", apart }];
+      return computeEfficiencySnapshot(data, "2026-07", new Date(2026, 6, 16)).opportunities.length;
+    };
+    expect(advice()).toBeGreaterThan(0);
+    expect(advice(true)).toBe(0);
+  });
+
   it("flags a stable recurring cost whose latest completed amount rose at least ten percent", () => {
     const data = household();
     data.transactions = [

@@ -1,12 +1,14 @@
 import { monthLabel } from "../domain/dates";
-import type { HistoryRow } from "../domain/summary";
+import type { ApartTotal, HistoryRow } from "../domain/summary";
 import type { EfficiencyPlan } from "../domain/types";
+import { ApartFigures } from "./ApartFigures";
 import { Button, Disclosure, EmptyState, MoneyValue } from "./bits";
 
 const percentOf = (value: number, digits = 1) => `${value.toFixed(digits)}%`;
 
 export function HistoryView({
   rows,
+  apart = [],
   currentMonth,
   runningMonth,
   targetSaveRate,
@@ -17,6 +19,8 @@ export function HistoryView({
   onSelectMonth,
 }: {
   rows: HistoryRow[];
+  /** Undertakings kept out of every figure here. */
+  apart?: ApartTotal[];
   currentMonth: string;
   /** The month that has not finished; its rate can still move. */
   runningMonth?: string;
@@ -29,11 +33,12 @@ export function HistoryView({
 }) {
   const sorted = [...rows].sort((a, b) => a.month.localeCompare(b.month));
   const chartRows = sorted.slice(-12);
-  const best = [...rows].sort((a, b) => b.rate - a.rate || a.month.localeCompare(b.month))[0];
+  const known = rows.filter((row) => row.known);
+  const best = [...known].sort((a, b) => b.rate - a.rate || a.month.localeCompare(b.month))[0];
   const current = rows.find((row) => row.month === currentMonth);
-  const averageRate = rows.length ? rows.reduce((sum, row) => sum + row.rate, 0) / rows.length : 0;
+  const averageRate = known.length ? known.reduce((sum, row) => sum + row.rate, 0) / known.length : 0;
   // The tallest thing drawn fills the chart, so ordinary months are not squashed under an empty 100%.
-  const scale = Math.min(100, Math.max(10, targetSaveRate, ...chartRows.map((row) => row.rate)) * 1.15);
+  const scale = Math.min(100, Math.max(10, targetSaveRate, ...chartRows.filter((row) => row.known).map((row) => row.rate)) * 1.15);
   const verifiedPlans = efficiencyPlans.filter((plan) => plan.state === "verified" && plan.outcome);
   const currentOutcomes = current
     ? verifiedPlans.filter((plan) => plan.outcome?.month === current.month)
@@ -57,8 +62,8 @@ export function HistoryView({
         <div className="history-heading">
           {current ? (
             <>
-              <strong className={current.rate >= targetSaveRate ? "good-text" : ""}>{rate(current.rate)}</strong>
-              <p>{monthLabel(current.month)} save rate{running ? " so far" : ""}</p>
+              <strong className={current.known && current.rate >= targetSaveRate ? "good-text" : ""}>{current.known ? rate(current.rate) : "Not known yet"}</strong>
+              <p>{monthLabel(current.month)} save rate{running && current.known ? " so far" : ""}</p>
             </>
           ) : (
             <>
@@ -76,15 +81,15 @@ export function HistoryView({
             {chartRows.map((row) => (
               <button
                 type="button"
-                className={`history-bar ${row.month === currentMonth ? "selected" : ""} ${row.month === runningMonth ? "running" : ""}`}
-                aria-label={`${monthLabel(row.month)} save rate ${financialValuesHidden ? "financial value hidden" : percent(row.rate)}${row.month === runningMonth ? " so far" : ""}${row.month === currentMonth ? ", selected" : ""}`}
+                className={`history-bar ${row.month === currentMonth ? "selected" : ""} ${row.month === runningMonth ? "running" : ""} ${row.known ? "" : "unknown"}`}
+                aria-label={`${monthLabel(row.month)} save rate ${!row.known ? "not known yet" : financialValuesHidden ? "financial value hidden" : percent(row.rate)}${row.month === runningMonth ? " so far" : ""}${row.month === currentMonth ? ", selected" : ""}`}
                 aria-pressed={row.month === currentMonth}
                 onClick={() => onSelectMonth?.(row.month)}
                 key={row.month}
               >
                 <span className="history-bar-track">
-                  <span className="history-bar-value" style={{ height: financialValuesHidden ? "3%" : `${Math.max(3, Math.min(100, row.rate / scale * 100))}%` }}>
-                    {!financialValuesHidden && <b>{percent(row.rate, 0)}</b>}
+                  <span className="history-bar-value" style={{ height: !row.known ? "12%" : financialValuesHidden ? "3%" : `${Math.max(3, Math.min(100, row.rate / scale * 100))}%` }}>
+                    {!row.known ? <b>?</b> : !financialValuesHidden && <b>{percent(row.rate, 0)}</b>}
                   </span>
                 </span>
                 <small>{monthLabel(row.month).charAt(0)}<span>{monthLabel(row.month).slice(1, 3)}</span></small>
@@ -93,8 +98,9 @@ export function HistoryView({
           </div>
           <figcaption>
             <span className="history-target-key" aria-hidden="true" />
-            You promised {rate(targetSaveRate, 0)}. Average {rate(averageRate)}
-            {best && <>, best {monthLabel(best.month)} at {rate(best.rate)}</>}.
+            You promised {rate(targetSaveRate, 0)}.
+            {best && <> Average {rate(averageRate)}, best {monthLabel(best.month)} at {rate(best.rate)}.</>}
+            {known.length < rows.length && <> {rows.length - known.length} month{rows.length - known.length === 1 ? " isn't" : "s aren't"} known yet: pay is missing, or too much is unsorted.</>}
           </figcaption>
         </figure>
       </section>
@@ -105,7 +111,7 @@ export function HistoryView({
           <dl className="selected-month-metrics">
             <div><dt>Income</dt><dd>{amount(current.income)}</dd></div>
             <div><dt>Spend</dt><dd>{amount(current.spend)}</dd></div>
-            <div><dt>Saved</dt><dd>{amount(current.saved)}</dd></div>
+            <div><dt>Saved</dt><dd>{current.known ? amount(current.saved) : "Not known yet"}</dd></div>
             {current.assetValue > 0 && <div><dt>Asset value</dt><dd>{amount(current.assetValue)}</dd></div>}
           </dl>
           {(current.oneOffIncome > 0 || current.protectedIncome > 0) && (
@@ -132,6 +138,18 @@ export function HistoryView({
         </EmptyState>
       )}
 
+      {apart.length > 0 && (
+        <section className="history-apart" aria-label="Kept apart from your promise">
+          <h2>Kept apart from your promise</h2>
+          {apart.map((row) => (
+            <div key={row.key}>
+              <h3>{row.name}</h3>
+              <ApartFigures row={row} money={money} hidden={financialValuesHidden} />
+            </div>
+          ))}
+        </section>
+      )}
+
       <Disclosure title="Monthly records" summary="Income, spend, saved, and save rate for every recorded month">
         <div className="history-record-list">
           {sorted.map((row) => (
@@ -146,8 +164,12 @@ export function HistoryView({
               <strong>{monthLabel(row.month)}</strong>
               <span>Income <MoneyValue formatted={money(row.income)} hidden={financialValuesHidden} /></span>
               <span>Spend <MoneyValue formatted={money(row.spend)} hidden={financialValuesHidden} /></span>
-              <span>Saved <MoneyValue formatted={money(row.saved)} hidden={financialValuesHidden} /></span>
-              <b className={row.rate >= targetSaveRate ? "good-text" : "bad-text"}><MoneyValue formatted={percent(row.rate)} hidden={financialValuesHidden} /></b>
+              {row.known ? (
+                <>
+                  <span>Saved <MoneyValue formatted={money(row.saved)} hidden={financialValuesHidden} /></span>
+                  <b className={row.rate >= targetSaveRate ? "good-text" : "bad-text"}><MoneyValue formatted={percent(row.rate)} hidden={financialValuesHidden} /></b>
+                </>
+              ) : <span>Not known yet</span>}
             </Button>
           ))}
         </div>

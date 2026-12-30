@@ -73,6 +73,12 @@ describe("phone cards", () => {
     expect(value.answer).toHaveBeenLastCalledWith("a", null);
   });
 
+  it("calls months without a text a total, not one payment", async () => {
+    await show(phone({ reading: reading({ questions: [gap("a", 70_000_000, { after: "2026-03-11", before: "2026-11-05" })] }) }));
+    expect(heading()).toBe("NTB account ending 2222 went down by LKR 700,000 in all.");
+    expect(text()).toContain("not one payment");
+  });
+
   it("keeps an unrecognised one in view with what to do about it", async () => {
     await show(phone({ reading: reading({ questions: [gap("a", 4_000_000, { answer: "unknown" })] }) }));
     expect(text()).toContain("Call NTB on the number printed on your card");

@@ -1,5 +1,5 @@
 import { beneficiaryEquals } from "./beneficiaries";
-import { categoryInfo } from "./categories";
+import { apartKeys, categoryInfo } from "./categories";
 import { commitmentActive, commitmentSpendAmount } from "./commitments";
 import { addMonths, daysInMonth, isoDateOf, monthOf } from "./dates";
 import { stableHash } from "./ids";
@@ -93,8 +93,9 @@ function completedWindow(month: string, todayMonth: string, count = 6): string[]
 }
 
 function facts(data: AppData): SpendFact[] {
+  const apart = apartKeys(data.settings.customCategories);
   return data.transactions.flatMap((transaction) => {
-    if (!isSpend(transaction) || transaction.category === "uncategorized" || transaction.beneficiary.type === "unassigned") return [];
+    if (!isSpend(transaction) || apart.has(transaction.category) || transaction.category === "uncategorized" || transaction.beneficiary.type === "unassigned") return [];
     const merchantKey = cleanMerchant(matchingRuleKey(transaction.description, data.merchantRules) ?? transaction.description);
     if (!merchantKey) return [];
     return [{

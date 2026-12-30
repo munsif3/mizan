@@ -167,6 +167,8 @@ function useSettingsModel({
     onUpdateCounterparties(counterparties.map((item) => (item.id === id ? { ...item, name } : item)));
   const patchCustom = (id: string, patch: Partial<CustomCategory>) =>
     onUpdateCustomCategories(customCategories.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  const keepApart = ({ apart: _was, ...item }: CustomCategory, apart: boolean) =>
+    onUpdateCustomCategories(customCategories.map((other) => (other.id !== item.id ? other : apart ? { ...item, apart } : item)));
 
   const requestDelete = (title: string, body: string, confirmLabel: string, action: () => void) =>
     setPendingDelete({ title, body, confirmLabel, action });
@@ -185,7 +187,7 @@ function useSettingsModel({
     onClearTransactions, canResetHousehold, hasResettableData, onResetHousehold, onClose,
     importRef, activeTab, openTab, pendingDelete, setPendingDelete,
     counterparties, customCategories,
-    patchCounterparty, patchCustom, requestDelete,
+    patchCounterparty, patchCustom, keepApart, requestDelete,
   };
 }
 
@@ -194,7 +196,7 @@ type SettingsModel = ReturnType<typeof useSettingsModel>;
 function CategoryPeopleSettings({ model }: { model: SettingsModel }) {
   const {
     activeTab, counterparties, patchCounterparty, onUpdateCounterparties, customCategories,
-    patchCustom, onUpdateCustomCategories, requestDelete,
+    patchCustom, keepApart, onUpdateCustomCategories, requestDelete,
   } = model;
   return (
     <>
@@ -204,7 +206,7 @@ function CategoryPeopleSettings({ model }: { model: SettingsModel }) {
             <div className="section-title" id="settings-section-categories">
               <div>
                 <h3>Custom categories</h3>
-                <p className="muted">Your own spending buckets, on top of the built-in ones. Deleting one makes its transactions Uncategorized.</p>
+                <p className="muted">Your own spending buckets, on top of the built-in ones. Deleting one makes its transactions Uncategorized. Keep a one-time thing apart, such as work on a house, to see its cost and the money given for it on their own.</p>
               </div>
               <Button
                 variant="secondary"
@@ -218,6 +220,14 @@ function CategoryPeopleSettings({ model }: { model: SettingsModel }) {
                 <div className="member-row" key={cat.id}>
                   <input aria-label={`${cat.label || "Category"} name`} value={cat.label} onChange={(event) => patchCustom(cat.id, { label: event.target.value })} />
                   <input aria-label={`${cat.label || "Category"} colour`} type="color" value={cat.color} onChange={(event) => patchCustom(cat.id, { color: event.target.value })} />
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cat.apart)}
+                      onChange={(event) => keepApart(cat, event.target.checked)}
+                    />
+                    <span>Keep apart from the promise</span>
+                  </label>
                   <IconButton
                     label={`Delete ${cat.label || "category"}`}
                     icon={Trash2}

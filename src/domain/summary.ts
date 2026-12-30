@@ -1,7 +1,7 @@
-import { ownerOfTransaction } from "./accounts";
+import { ownerOfTransaction, transactionDisplayCurrency } from "./accounts";
 import { computeAssetSnapshot, holdingContributionAmount, type AssetSnapshot } from "./assets";
 import { beneficiaryEquals } from "./beneficiaries";
-import { categoryInfo, spendingCategoryOptions } from "./categories";
+import { apartKeys, categoryInfo, spendingCategoryOptions } from "./categories";
 import {
   commitmentActive,
   commitmentExpectedAmount,
@@ -11,11 +11,12 @@ import {
 } from "./commitments";
 import { pruneSharedContributions } from "./contributions";
 import { addMonths, daysInMonth, isoDateOf, monthOf } from "./dates";
-import { resolveMonthIncome, type PortionResolution } from "./income";
+import { fxRateFor, resolveMonthIncome, type PortionResolution } from "./income";
 import { ledgerIndexFor } from "./ledgerIndex";
 import { seededCategory } from "./merchantSeeds";
 import { memberParticipatesInMonth, memberParticipatesOn, participatingMembersOn } from "./memberLifecycle";
 import { SPEND_KINDS } from "./movements";
+import { readPromise, type MissingPay, type PromiseReading } from "./promise";
 import { netAmount } from "./transactionMath";
 import {
   type AppData,
@@ -50,6 +51,15 @@ export interface HistoryRow {
   saved: number;
   rate: number;
   assetValue: number;
+  /** False while what is missing could still change whether the promise was kept. */
+  known: boolean;
+}
+
+/** One undertaking kept out of the promise: what it cost, and what was given for it. */
+export interface ApartTotal extends CategoryRow {
+  /** Everything paid; `value` is the part the household paid itself. */
+  paid: number;
+  given: number;
 }
 
 /** Totals partitioned by the people or household that consumed the spend. */
@@ -166,6 +176,9 @@ export interface MonthSummary {
   projectedSpend: number;
   projectedSaved: number;
   projectedSaveRate: number;
+  promise: PromiseReading;
+  /** Undertakings with activity this month, and their totals so far. Not part of any figure above. */
+  apart: (ApartTotal & { soFar: ApartTotal })[];
 
   monthTransactions: Transaction[];
   monthFixed: FixedCost[];
@@ -233,6 +246,40 @@ export function transactionSpendAmount(txn: Transaction): number {
 export function spendTotal(transactions: readonly Transaction[]): number {
   return transactions.reduce((sum, txn) => sum + transactionSpendAmount(txn), 0);
 }
+
+/** What the undertakings kept out of the promise cost, over the given rows. */
+export function apartTotals(data: AppData, transactions: readonly Transaction[]): ApartTotal[] {
+  const { customCategories } = data.settings;
+  return [...apartKeys(customCategories)].map((key) => {
+    const rows = transactions.filter((txn) => txn.category === key);
+    const paid = spendTotal(rows);
+    const given = rows.filter((txn) => txn.kind === "account_credit").reduce((sum, txn) => sum + netAmount(txn), 0);
+    const { label, color } = categoryInfo(key, customCategories);
+    return { key, name: label, color, paid, given, value: Math.max(0, paid - given) };
+  }).filter((row) => row.paid > 0 || row.given > 0);
+}
+
+/** People whose pay is not in the month, though money did arrive for them. */
+function missingPayIn(data: AppData, month: string, items: readonly PortionResolution[], rows: readonly Transaction[]): MissingPay[] {
+  const { members, currency, fxRates, customCategories } = data.settings;
+  const apart = apartKeys(customCategories);
+  return members.flatMap((member): MissingPay[] => {
+    const own = items.filter((item) => item.memberId === member.id);
+    const unpriced = own.find((item) => item.missingRate);
+    const who = { memberId: member.id, name: member.name };
+    if (unpriced) return [{ ...who, currency: unpriced.nativeCurrency, arrived: null }];
+    if (own.length || !memberParticipatesInMonth(member, month)) return [];
+    const credits = rows.filter((txn) => txn.direction === "credit" && txn.kind === "account_credit" && !apart.has(txn.category)
+      && ownerOfTransaction(txn, data.accounts) === member.id);
+    if (!credits.length) return [];
+    const rates = credits.map((txn) => fxRateFor(transactionDisplayCurrency(txn, data.accounts, currency), currency, fxRates));
+    const arrived = rates.includes(null) ? null
+      : credits.reduce((sum, txn, index) => sum + netAmount(txn) * rates[index]!, 0);
+    return [{ ...who, currency: "", arrived }];
+  });
+}
+
+const unsortedOf = (transactions: readonly Transaction[]): Transaction[] => transactions.filter((txn) => txn.category === "uncategorized");
 
 function commitmentUnmatched(data: AppData, fixed: FixedCost, month: string): boolean {
   return commitmentMatchedTransactions(data.transactions, fixed, month).length === 0;
@@ -605,7 +652,9 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   const monthTransactionsAll = [...ledgerIndex.forMonth(month)];
   const monthTransactions = monthTransactionsAll;
   const monthSpendAll = monthTransactionsAll.filter(isSpend);
-  const monthSpend = monthSpendAll;
+  // An undertaking kept apart is still recorded in full, but it is no part of an ordinary month.
+  const apart = apartKeys(customCategories);
+  const monthSpend = monthSpendAll.filter((txn) => !apart.has(txn.category));
   const monthFixed = data.fixedCosts.filter((fixed) =>
     commitmentActive(fixed, month) && commitmentExpectedAmount(fixed, month) > 0);
 
@@ -617,9 +666,9 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
     paidCommitments.set(fixed.id, payments.reduce((sum, txn) => sum + txn.amount, 0));
     payments.forEach((txn) => billRows.add(txn));
   }
-  const unpaidFixed = monthFixed.filter((fixed) => !paidCommitments.has(fixed.id));
+  const unpaidFixed = monthFixed.filter((fixed) => !paidCommitments.has(fixed.id) && !apart.has(fixed.category));
 
-  const cardSpend = spendTotal(monthTransactions);
+  const cardSpend = spendTotal(monthSpend);
   const fixedSpend = unpaidFixed
     .reduce((sum, fixed) => sum + commitmentSpendAmount(fixed, month), 0);
   const investmentContributions = monthTransactions.reduce(
@@ -666,13 +715,25 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   // per month and must not be multiplied by the days remaining, paid or not. Nor
   // may answered cash: one count covers a whole trip, so it says nothing about the
   // daily pace.
-  const oncePerMonth = spendTotal(monthTransactions.filter((txn) =>
-    txn.pocketAmount !== undefined || txn.commitmentId !== undefined || billRows.has(txn)));
+  const isOnce = (txn: Transaction) => txn.pocketAmount !== undefined || txn.commitmentId !== undefined || billRows.has(txn);
+  const oncePerMonth = spendTotal(monthSpend.filter(isOnce));
   const projectedSpend = isCurrentMonth && dayNumber
     ? fixedSpend + oncePerMonth + ((cardSpend - oncePerMonth) / dayNumber) * totalDays
     : totalSpend;
   const projectedSaved = incomeTotal - projectedSpend;
   const projectedSaveRate = incomeTotal ? (projectedSaved / incomeTotal) * 100 : 0;
+  // The forecast carries unsorted payments forward too, so the best case has to leave out as much.
+  const unsorted = unsortedOf(monthSpend);
+  const unsortedOnce = spendTotal(unsorted.filter(isOnce));
+  const promise = readPromise({
+    income: incomeTotal,
+    saved: projectedSaved,
+    targetSaveRate,
+    missingPay: missingPayIn(data, month, income.items, monthTransactions),
+    unsorted: isCurrentMonth && dayNumber
+      ? unsortedOnce + ((spendTotal(unsorted) - unsortedOnce) / dayNumber) * totalDays
+      : spendTotal(unsorted),
+  });
 
   const categoryTotals = new Map<CategoryKey, number>();
   for (const txn of monthSpend) {
@@ -689,7 +750,7 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
     .filter((row) => row.value > 0)
     .sort((a, b) => b.value - a.value || a.key.localeCompare(b.key));
   const maxCategoryValue = Math.max(...categoryRows.map((row) => row.value), 1);
-  const fullCategoryRows: CategoryRow[] = spendingCategoryOptions(customCategories).map(
+  const fullCategoryRows: CategoryRow[] = spendingCategoryOptions(customCategories).filter((option) => !apart.has(option.key)).map(
     (option) =>
       categoryRows.find((row) => row.key === option.key) ?? {
         key: option.key,
@@ -733,7 +794,7 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
   const householdShared = attribution.householdSpend + attribution.fixedCommitments.household;
   const totalPersonal = attribution.memberRows.reduce((sum, row) => sum + row.personalSpend, 0)
     + Object.values(attribution.fixedCommitments.byMember).reduce((sum, value) => sum + value, 0);
-  const sharedSpend = Math.max(0, totalSpend - totalPersonal);
+  const sharedSpend = Math.max(0, spendTotal(monthSpendAll) + fixedSpend - totalPersonal);
   const monthEnd = `${month}-${String(daysInMonth(month)).padStart(2, "0")}`;
   const activeAtMonthEnd = members.filter((member) => memberParticipatesOn(member, monthEnd));
   const fairShare = activeAtMonthEnd.length ? householdShared / activeAtMonthEnd.length : 0;
@@ -760,6 +821,7 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
     ),
   );
   const assetSnapshot = computeAssetSnapshot(data, month, ledgerIndex);
+  const apartSoFar = new Map(apartTotals(data, data.transactions).map((row) => [row.key, row]));
 
   return {
     month,
@@ -788,6 +850,8 @@ export function computeMonthSummary(data: AppData, month: string, today: Date): 
     projectedSpend,
     projectedSaved,
     projectedSaveRate,
+    promise,
+    apart: apartTotals(data, monthTransactions).map((row) => ({ ...row, soFar: apartSoFar.get(row.key)! })),
     monthTransactions,
     monthFixed,
     paidCommitments,
@@ -1014,7 +1078,10 @@ function askableMerchants(transactions: Transaction[], anchorTotal: number): Set
  */
 export function computeHistory(data: AppData, months: string[], today: Date): HistoryRow[] {
   const ledgerIndex = ledgerIndexFor(data.transactions);
+  const apart = apartKeys(data.settings.customCategories);
   return months.map((month) => {
+    const rows = ledgerIndex.forMonth(month);
+    const ordinary = rows.filter((txn) => !apart.has(txn.category));
     const income = resolveMonthIncome(
       data.settings.members,
       data.incomeReceipts,
@@ -1025,9 +1092,9 @@ export function computeHistory(data: AppData, months: string[], today: Date): Hi
     );
     const incomeTotal = income.total;
     const spend =
-      spendTotal(ledgerIndex.forMonth(month)) +
+      spendTotal(ordinary) +
       data.fixedCosts
-        .filter((fixed) => commitmentActive(fixed, month) && commitmentUnmatched(data, fixed, month))
+        .filter((fixed) => !apart.has(fixed.category) && commitmentActive(fixed, month) && commitmentUnmatched(data, fixed, month))
         .reduce((sum, fixed) => sum + commitmentSpendAmount(fixed, month), 0);
     const saved = incomeTotal - spend;
     const oneOffIncome = income.items
@@ -1042,6 +1109,13 @@ export function computeHistory(data: AppData, months: string[], today: Date): Hi
       saved,
       rate: incomeTotal ? (saved / incomeTotal) * 100 : 0,
       assetValue: computeAssetSnapshot(data, month, ledgerIndex).totalValue,
+      known: readPromise({
+        income: incomeTotal,
+        saved,
+        targetSaveRate: data.settings.targetSaveRate,
+        missingPay: missingPayIn(data, month, income.items, rows),
+        unsorted: spendTotal(unsortedOf(ordinary)),
+      }).verdict !== "unknown",
     };
   });
 }

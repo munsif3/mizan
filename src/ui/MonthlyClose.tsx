@@ -12,6 +12,7 @@ import type { EfficiencyOpportunity, EfficiencyPlan, MonthlyCloseStep } from "..
 import { Button, MoneyValue } from "./bits";
 import { CatchUpView } from "./CatchUpView";
 import { closeBlockers, useHomeViewModel, type HomeViewProps } from "./HomeView";
+import { MissingAnswers } from "./MissingAnswers";
 import { MonthlyReceipt } from "./MonthlyReceipt";
 import { SortView } from "./SortView";
 
@@ -82,6 +83,7 @@ export function MonthlyClose({
   const sortedCount = startingSortedCount.current + Math.max(0, rows(asked.current) - rows(remaining));
 
   const month = monthName(state.month);
+  const known = summary.promise.verdict !== "unknown";
   const committedPlan = plans.find((plan) => plan.id === committedPlanId);
 
   async function answer(steps: MonthlyCloseStep[], next: ClosePage) {
@@ -100,7 +102,7 @@ export function MonthlyClose({
     return (
       <MonthlyReceipt
         month={state.month}
-        saved={summary.projectedSaved}
+        saved={known ? summary.projectedSaved : null}
         saveRate={summary.projectedSaveRate}
         sortedCount={sortedCount}
         provisionalReason={completeness.complete ? "" : monthCompletenessLabel(completeness)}
@@ -179,8 +181,12 @@ export function MonthlyClose({
           <div className="monthly-close-step-heading">
             <span className="mz-eyebrow">{fullMonthLabel(state.month)}</span>
             <h1 id="monthly-close-title" className="mz-display-l">
-              You {summary.projectedSaved < 0 ? "overspent by" : "saved"}{" "}
-              <MoneyValue formatted={money(Math.abs(summary.projectedSaved))} hidden={financialValuesHidden} />.
+              {known ? (
+                <>
+                  You {summary.projectedSaved < 0 ? "overspent by" : "saved"}{" "}
+                  <MoneyValue formatted={money(Math.abs(summary.projectedSaved))} hidden={financialValuesHidden} />.
+                </>
+              ) : `What ${month} saved isn't known yet.`}
             </h1>
             {!completeness.complete && <p className="mz-body">Provisional: {monthCompletenessLabel(completeness)}.</p>}
           </div>
@@ -204,8 +210,12 @@ export function MonthlyClose({
           <dl className="monthly-close-figures">
             <div><dt>Came in</dt><dd><MoneyValue formatted={money(summary.incomeTotal)} hidden={financialValuesHidden} /></dd></div>
             <div><dt>Went out</dt><dd><MoneyValue formatted={money(summary.totalSpend)} hidden={financialValuesHidden} /></dd></div>
-            <div><dt>Save rate</dt><dd>{percent(summary.projectedSaveRate)}, promised {percent(summary.targetSaveRate, 0)}</dd></div>
+            <div><dt>Save rate</dt><dd>{known ? percent(summary.projectedSaveRate) : "Not known yet"}, promised {percent(summary.targetSaveRate, 0)}</dd></div>
+            {summary.apart.map((row) => (
+              <div key={row.key}><dt>{row.name}, kept apart</dt><dd><MoneyValue formatted={money(row.paid)} hidden={financialValuesHidden} /></dd></div>
+            ))}
           </dl>
+          <MissingAnswers model={model} />
 
           {readRows.length > 0 && (
             <div className="monthly-close-movement-list">

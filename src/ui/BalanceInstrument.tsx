@@ -24,12 +24,12 @@ export function BalanceInstrument({
   children?: ReactNode;
 }) {
   const saved = summary.projectedSaved;
-  const promised = summary.incomeTotal * summary.targetSaveRate / 100;
+  const { verdict, promised, difference, missingPay } = summary.promise;
+  const known = verdict !== "unknown";
   const tilt = hasActivity ? balanceInstrumentTilt(saved, promised) : 0;
   const [displayedTilt, setDisplayedTilt] = useState(0);
   useEffect(() => setDisplayedTilt(tilt), [tilt]);
 
-  const difference = Math.round(saved - promised);
   // While a month is still running the figure is a forecast, so it never says "saved".
   const savedLabel = summary.isCurrentMonth ? "On pace to save" : "Saved";
   const longClass = (value: number) => money(value).length > 11 ? "long" : undefined;
@@ -45,11 +45,12 @@ export function BalanceInstrument({
       {summary.isCurrentMonth && <p className="balance-instrument-month">{monthName(summary.month)} so far</p>}
       <h1>
         {!hasActivity ? <>{fullMonthLabel(summary.month)} hasn&apos;t been measured yet.</>
+          : !known ? <><b>Not known yet</b> <span>whether {summary.isCurrentMonth ? `${monthName(summary.month)} will keep` : `${monthName(summary.month)} kept`} your promise</span></>
           : promised <= 0 ? <><b className={longClass(saved)}>{amount(saved)}</b> <span>{summary.isCurrentMonth ? "on pace to be saved" : "saved"}</span></>
           : difference === 0 ? <><b>Level</b> <span>with your promise</span></>
-          : <><b className={longClass(difference)}>{amount(Math.abs(difference))}</b> <span>{difference > 0 ? "ahead of" : "short of"} your promise</span></>}
+          : <>{missingPay.length > 0 && <span>{difference > 0 ? "At least" : "Up to"} </span>}<b className={longClass(difference)}>{amount(Math.abs(difference))}</b> <span>{difference > 0 ? "ahead of" : "short of"} your promise</span></>}
       </h1>
-      {hasActivity && promised > 0 && (
+      {hasActivity && known && promised > 0 && (
         <div className="balance-instrument-stage">
           <div
             className="balance-instrument-beam"

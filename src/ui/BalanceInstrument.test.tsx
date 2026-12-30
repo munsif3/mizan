@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { readPromise } from "../domain/promise";
 import { computeMonthSummary, type MonthSummary } from "../domain/summary";
 import { emptyData } from "../storage/schema";
 import { BalanceInstrument, balanceInstrumentTilt } from "./BalanceInstrument";
@@ -63,13 +64,19 @@ describe("BalanceInstrument", () => {
     expect(balanceInstrumentTilt(50_000, 0)).toBe(0);
   });
 
-  async function render(overrides: Partial<MonthSummary>, props: { hasActivity?: boolean; hidden?: boolean } = {}) {
+  // The verdict is worked out from the figures, so a changed figure needs a fresh one.
+  const judged = (overrides: Partial<MonthSummary>, promise: Partial<Parameters<typeof readPromise>[0]>): MonthSummary => {
+    const summary = { ...summaryFixture(), targetSaveRate: 25, ...overrides };
+    return { ...summary, promise: readPromise({ income: summary.incomeTotal, saved: summary.projectedSaved, targetSaveRate: summary.targetSaveRate, missingPay: [], unsorted: 0, ...promise }) };
+  };
+
+  async function render(overrides: Partial<MonthSummary>, props: { hasActivity?: boolean; hidden?: boolean; promise?: Partial<Parameters<typeof readPromise>[0]> } = {}) {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
     await act(async () => root?.render(
       <BalanceInstrument
-        summary={{ ...summaryFixture(), targetSaveRate: 25, ...overrides }}
+        summary={judged(overrides, props.promise ?? {})}
         hasActivity={props.hasActivity ?? true}
         money={(value) => `LKR ${value.toLocaleString("en")}`}
         financialValuesHidden={props.hidden ?? false}
@@ -100,6 +107,22 @@ describe("BalanceInstrument", () => {
     const view = await render({ projectedSaved: 0 }, { hasActivity: false });
     expect(words(view.querySelector("h1"))).toBe("July 2026 hasn't been measured yet.");
     expect(view.querySelector(".balance-instrument-beam")).toBeNull();
+  });
+
+  it("gives no verdict, and does not tilt, while the missing answers could change it", async () => {
+    const view = await render({ projectedSaved: 120_000, isCurrentMonth: false }, { promise: { unsorted: 40_000 } });
+    expect(words(view.querySelector("h1"))).toBe("Not known yet whether July kept your promise");
+    expect(view.querySelector(".balance-instrument-beam")).toBeNull();
+  });
+
+  it("says a verdict that already holds is only a bound while someone's pay is missing", async () => {
+    const missingPay = [{ memberId: "robin", name: "Robin", currency: "", arrived: 10_000 }];
+    const ahead = await render({ projectedSaved: 180_000, isCurrentMonth: false }, { promise: { missingPay } });
+    expect(words(ahead.querySelector("h1"))).toBe("At least LKR 30,000 ahead of your promise");
+    await act(async () => root?.unmount());
+    container?.remove();
+    const short = await render({ projectedSaved: 120_000, isCurrentMonth: false }, { promise: { missingPay } });
+    expect(words(short.querySelector("h1"))).toBe("Up to LKR 30,000 short of your promise");
   });
 
   it("hides every amount in privacy mode", async () => {

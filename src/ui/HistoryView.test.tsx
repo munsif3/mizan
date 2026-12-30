@@ -6,8 +6,8 @@ import type { EfficiencyPlan } from "../domain/types";
 import { HistoryView } from "./HistoryView";
 
 const rows: HistoryRow[] = [
-  { month: "2026-06", income: 100_000, protectedIncome: 0, oneOffIncome: 0, spend: 80_000, saved: 20_000, rate: 20, assetValue: 0 },
-  { month: "2026-07", income: 100_000, protectedIncome: 0, oneOffIncome: 0, spend: 90_000, saved: 10_000, rate: 10, assetValue: 0 },
+  { month: "2026-06", income: 100_000, protectedIncome: 0, oneOffIncome: 0, spend: 80_000, saved: 20_000, rate: 20, assetValue: 0, known: true },
+  { month: "2026-07", income: 100_000, protectedIncome: 0, oneOffIncome: 0, spend: 90_000, saved: 10_000, rate: 10, assetValue: 0, known: true },
 ];
 
 describe("HistoryView selected month", () => {
@@ -64,6 +64,26 @@ describe("HistoryView selected month", () => {
     expect(container?.textContent).not.toContain("Jul 2026 save rate");
     expect(container?.textContent).toContain("Average");
     expect(container?.textContent).toContain("15.0%");
+  });
+
+  it("draws a month that cannot be judged hollow, and leaves it out of the average", async () => {
+    await render("2026-08", [], { rows: [...rows, { ...rows[0]!, month: "2026-08", rate: -300, saved: -300_000, known: false }] });
+    const text = container?.textContent ?? "";
+    expect(text).toContain("Not known yetAug 2026 save rate");
+    expect(container?.querySelector(".history-bar.unknown")?.textContent).toBe("?Aug");
+    expect(text).toContain("Average 15.0%, best Jun 2026 at 20.0%.");
+    expect(text).toContain("1 month isn't known yet");
+    expect(text).not.toMatch(/300/);
+  });
+
+  it("shows what an undertaking kept apart cost, what was given, and what the household paid", async () => {
+    const roof = { key: "custom:roof" as const, name: "Roof work", color: "#000000", paid: 900, given: 600, value: 300 };
+    await render("2026-07", [], { apart: [roof] });
+    expect(container?.querySelector(".history-apart")?.textContent).toBe("Kept apart from your promiseRoof workPaid so farLKR 900Given for itLKR 600Paid by youLKR 300");
+    await act(async () => root?.unmount());
+    container?.remove();
+    await render("2026-07", [], { apart: [{ ...roof, given: 1_000, value: 0 }] });
+    expect(container?.querySelector(".history-apart")?.textContent).toContain("Given, not spent yetLKR 100");
   });
 
   it("labels one-off and protected income in the trend", async () => {

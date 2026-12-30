@@ -58,6 +58,11 @@ export function categoryInfo(key: CategoryKey, customCategories: CustomCategory[
   return FIXED_CATEGORIES[key as FixedCategoryKey] ?? FIXED_CATEGORIES.uncategorized;
 }
 
+/** Purposes kept out of the promise, such as work on a house. */
+export function apartKeys(customCategories: readonly CustomCategory[]): ReadonlySet<CategoryKey> {
+  return new Set(customCategories.filter((item) => item.apart).map((item) => customCategory(item.id)));
+}
+
 export interface CategoryOption extends CategoryInfo {
   key: CategoryKey;
 }

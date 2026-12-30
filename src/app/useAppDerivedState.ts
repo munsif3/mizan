@@ -7,6 +7,7 @@ import { computeEfficiencySnapshot } from "../domain/efficiency";
 import { detectIncomeCandidates } from "../domain/incomeMatch";
 import { formatExactMoney, formatMoney } from "../domain/money";
 import {
+  apartTotals,
   computeHistory,
   computeMonthSummary,
   monthsWithData,
@@ -62,6 +63,7 @@ export function useAppDerivedState({
   );
   const queue = useMemo(() => reviewQueue(data.transactions), [data]);
   const history = useMemo(() => computeHistory(data, historyMonths, today), [data, historyMonths, todayKey]);
+  const apart = useMemo(() => apartTotals(data, data.transactions), [data]);
   const coverageRows = useMemo(
     () => computeAccountCoverage(data.accounts, data.settings.members, today),
     [data.accounts, data.settings.members, todayKey],
@@ -138,6 +140,7 @@ export function useAppDerivedState({
     efficiency,
     queue,
     history,
+    apart,
     coverageRows,
     selectedMonthCompleteness,
     transferCandidates,

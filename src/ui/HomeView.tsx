@@ -548,6 +548,20 @@ function HomeDetailSections({ model, section }: { model: HomeDetailModel; sectio
                 onClick={openTarget(onOpenTransactions, { beneficiary: "unassigned" })}
               />
             </div>
+            {s.apart.filter((row) => row.paid > 0).map((row) => (
+              <div key={row.key}>
+                <span>
+                  <strong>{row.name} is kept apart from your promise</strong>
+                  <small>Counted in this list, but not in what Balance says you spent.</small>
+                </span>
+                <DrilldownAmount
+                  value={row.paid}
+                  money={money}
+                  label={`Spending on ${row.name}`}
+                  onClick={openTarget(onOpenTransactions, { category: row.key })}
+                />
+              </div>
+            ))}
             <div className={fixedCommitmentsNeedReview ? "needs-review" : ""}>
               <span>
                 <strong>Planned, not yet seen in a statement</strong>
@@ -835,7 +849,8 @@ export function useHomeViewModel({
       status: row.status === "covered" || row.status === "manual" ? "current"
         : row.status === "missing" ? "missing" : "stale",
     }));
-  const onTrack = s.projectedSaveRate >= s.targetSaveRate;
+  const { verdict } = s.promise;
+  const onTrack = verdict !== "short";
   const hasActivity = s.monthTransactions.length > 0;
   // One-member households have no beneficiary split or settlement to show.
   const solo = s.attribution.memberRows.length === 1;
@@ -1044,7 +1059,7 @@ export function useHomeViewModel({
   const visibleAttentionItems = showAllActions ? attentionItems : attentionItems.slice(0, 3);
 
   return {
-    s, onTrack, forecastReady, onOpenImport, onOpenSettings, onReviewQueue,
+    s, verdict, onTrack, forecastReady, onOpenImport, onOpenSettings, onReviewQueue,
     money, percent, solo, showSettlement,
     financialValuesHidden, attentionItems,
     visibleAttentionItems, showAllActions, setShowAllActions, onOpenTransactions, efficiency, onReviewEfficiency,
@@ -1085,7 +1100,7 @@ function HomeActionControl({
 
 function HomeAttentionSection({ model }: { model: HomeViewModel }) {
   const {
-    hasActivity, attentionItems, forecastReady, onTrack, visibleAttentionItems,
+    hasActivity, attentionItems, forecastReady, verdict, onTrack, visibleAttentionItems,
     setShowAllActions, showAllActions, forecastIsDated,
   } = model;
   return (
@@ -1101,6 +1116,8 @@ function HomeAttentionSection({ model }: { model: HomeViewModel }) {
               ? "Add this month's activity to read the forecast."
               : forecastIsDated
                 ? "Savings pace is read from the activity recorded so far."
+                : verdict === "unknown"
+                  ? "Whether the promise is kept isn't known yet: pay is missing, or too much is unsorted."
                 : onTrack
                   ? "Savings pace is currently on target."
                   : "A small adjustment keeps the month readable."}

@@ -180,6 +180,19 @@ describe("closing a month", () => {
     expect(container.querySelector("h1")?.textContent).toBe("March is closed.");
   });
 
+  it("closes without claiming what was saved while the answers left out could change it", async () => {
+    const data = household();
+    data.settings.targetSaveRate = 25;
+    data.transactions = data.transactions.map((txn) => ({ ...txn, amount: txn.id === "groceries" ? 1_400 : txn.id === "mystery" ? 500 : txn.amount }));
+    await open(data);
+    await click("Leave the rest");
+    expect(container.querySelector("h1")?.textContent).toBe("What March saved isn't known yet.");
+    expect(container.textContent).toContain("LKR 501 isn't sorted yet.");
+    await click("Close March");
+    expect(container.textContent).toContain("SavedNot known yet");
+    expect(container.textContent).not.toContain("LKR 99");
+  });
+
   it("closes without a missing statement, and keeps saying so", async () => {
     const data = household(false);
     data.transactions = data.transactions.filter((txn) => txn.id !== "mystery");

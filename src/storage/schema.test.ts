@@ -225,7 +225,7 @@ describe("migrate (v6 movement kinds, counterparties, custom categories)", () =>
       locale: "de-DE",
       csvPresets: {},
       counterparties: [{ id: "sam", name: "Sam" }],
-      customCategories: [{ id: "tech", label: "Tech", color: "#67d66f" }],
+      customCategories: [{ id: "tech", label: "Tech", color: "#67d66f" }, { id: "roof", label: "Roof", color: "#111111", apart: true }, { id: "odd", label: "Odd", color: "#222222", apart: "yes" }],
     },
   };
   const data = migrate(v6);
@@ -242,7 +242,9 @@ describe("migrate (v6 movement kinds, counterparties, custom categories)", () =>
   });
 
   it("keeps custom categories and the custom: category key on a transaction", () => {
-    expect(data.settings.customCategories).toEqual([{ id: "tech", label: "Tech", color: "#67d66f" }]);
+    expect(data.settings.customCategories).toStrictEqual([
+      { id: "tech", label: "Tech", color: "#67d66f" }, { id: "roof", label: "Roof", color: "#111111", apart: true }, { id: "odd", label: "Odd", color: "#222222" },
+    ]);
     expect(data.settings.counterparties).toEqual([{ id: "sam", name: "Sam" }]);
     expect(data.transactions[2]!.category).toBe("custom:tech");
   });

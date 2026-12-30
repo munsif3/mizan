@@ -34,6 +34,10 @@ Firestore household before any financial data screen is available.
   left when you are back. Only what is gone counts as spending, at the rate you really paid.
 - **An Android app that reads bank texts.** See the month before the statements arrive, and get asked about
   money that left an account without a text. Optional; everything else works in a browser.
+- **No verdict without the evidence.** While a salary is missing or too much is unsorted, Mizan says "Not known
+  yet" and names what to add, instead of telling you a month fell short.
+- **One-time work kept apart.** Mark a category such as work on a house as apart from the promise. Mizan shows what
+  it cost, what was given towards it, and what you paid yourself.
 - **Assets without fake portfolio math.** Track Cash, property, FDs, shares/funds, policies, retirement
   assets, gold, and other holdings. Contributions are cost basis; only dated valuations become current value.
 
@@ -151,8 +155,8 @@ the Sri Lankan banks listed in `Model.kt`; other banks need a format added (see 
 - What a text says is an early view next to your recorded figures. It reaches your household only when you
   choose to add it, and the statement that arrives later does not add it twice.
 - When a balance changes by LKR 4,000 or more and no text explains it, Mizan asks you about it. You can
-  change that amount under your bank texts. A bank whose texts leave out the
-  balance cannot be checked this way.
+  change that amount under your bank texts. It stays quiet when your statements already add up to the change.
+  A bank whose texts leave out the balance cannot be checked this way.
 
 To build it, install JDK 17 or newer and the Android SDK, copy `android/mizan.properties.example` to
 `android/mizan.properties`, and fill in the address of your published Mizan. Google sign-in also needs the app's package name and

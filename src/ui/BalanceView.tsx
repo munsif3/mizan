@@ -3,6 +3,8 @@ import type { Phone } from "../app/usePhone";
 import { monthCompletenessLabel, type AccountCoverageRow, type MonthCompleteness } from "../domain/accountCoverage";
 import { dayLabel, fullMonthLabel, monthName } from "../domain/dates";
 import { BalanceInstrument } from "./BalanceInstrument";
+import { ApartFigures } from "./ApartFigures";
+import { MissingAnswers } from "./MissingAnswers";
 import { Button, Disclosure, MoneyValue } from "./bits";
 import { closeBlockers, useHomeViewModel, type HomeViewModel, type HomeViewProps } from "./HomeView";
 import { CashCard } from "./CashCard";
@@ -50,8 +52,9 @@ export function BalanceConfidenceChip({
 function AccountedForBar({ model }: { model: HomeViewModel }) {
   const { s, hasActivity, measurementExposure: exposure, money, financialValuesHidden: hidden } = model;
   const amount = (value: number) => <MoneyValue formatted={money(value)} hidden={hidden} />;
-  const overPlan = Math.max(0, s.totalSpend - s.targetSpend);
-  const spent = Math.max(0, s.attribution.recordedSpend);
+  const known = s.promise.verdict !== "unknown";
+  const overPlan = known ? Math.max(0, s.totalSpend - s.targetSpend) : 0;
+  const spent = Math.max(0, s.cardSpend);
   const saved = Math.max(0, s.projectedSaved);
   const toCome = Math.max(0, s.incomeTotal - spent - s.projectedSaved);
   // Whatever has not been read can only have come out of what looks saved.
@@ -59,7 +62,7 @@ function AccountedForBar({ model }: { model: HomeViewModel }) {
   const parts = [
     { key: "spent", label: s.isCurrentMonth ? "Spent so far" : "Spent", value: spent, drawn: spent },
     { key: "to-come", label: s.isCurrentMonth ? "Still to come at this pace" : "Planned, not seen yet", value: toCome, drawn: toCome },
-    { key: "saved", label: s.isCurrentMonth ? "On pace to save" : "Saved", value: saved, drawn: saved - unread },
+    { key: "saved", label: !known ? "Left, as far as Mizan knows" : s.isCurrentMonth ? "On pace to save" : "Saved", value: saved, drawn: saved - unread },
   ].filter((part) => part.value > 0);
   const width = (value: number) => ({
     "--segment-width": `${s.incomeTotal > 0 ? Math.max(0, Math.min(100, value / s.incomeTotal * 100)) : 0}%`,
@@ -101,6 +104,29 @@ function AccountedForBar({ model }: { model: HomeViewModel }) {
           {overPlan > 0 && <p className="accounted-over">Over the plan by {amount(overPlan)}</p>}
         </>
       )}
+    </section>
+  );
+}
+
+/** Undertakings the promise is not judged on, and what of them the household paid itself. */
+function ApartCard({ model }: { model: HomeViewModel }) {
+  const { s, money, financialValuesHidden: hidden } = model;
+  const amount = (value: number) => <MoneyValue formatted={money(value)} hidden={hidden} />;
+  if (!s.apart.length) return null;
+  return (
+    <section className="balance-apart-card" aria-label="Kept apart from your promise">
+      <span className="mz-eyebrow">Kept apart from your promise</span>
+      {s.apart.map((row) => (
+        <div key={row.key}>
+          <h2 className="mz-display-s">{row.name}</h2>
+          <p className="mz-body">
+            {row.paid > 0 && <>{amount(row.paid)} paid</>}
+            {row.paid > 0 && row.given > 0 && ", "}
+            {row.given > 0 && <>{amount(row.given)} given to you for it</>} in {monthName(s.month)}.
+          </p>
+          <ApartFigures row={row.soFar} money={money} hidden={Boolean(hidden)} />
+        </div>
+      ))}
     </section>
   );
 }
@@ -317,10 +343,12 @@ function BalanceContent({
         money={model.money}
         financialValuesHidden={Boolean(model.financialValuesHidden)}
       >
+        <MissingAnswers model={model} />
         <Boundary model={model} />
       </BalanceInstrument>
       {phone && onOpenPhone && <PhoneQuestion {...phoneProps(phone)} />}
       <NextStepCard model={model} quiet={Boolean(phone?.reading?.questions.length)} />
+      <ApartCard model={model} />
       {cash && <CashCard {...cash} />}
       {phone && onOpenPhone && <PhoneCard {...phoneProps(phone)} />}
       <SettleUpCard model={model} onOpenBooks={onOpenBooks} />

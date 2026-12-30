@@ -464,6 +464,7 @@
 }
 
 .balance-action-card,
+.balance-apart-card,
 .balance-settle-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -562,6 +563,30 @@
 .balance-action-card p { margin: 0; color: var(--ql-muted); }
 
 .balance-settle-card p { margin: 0; }
+
+.balance-apart-card h2 { margin: 0; }
+
+.balance-apart-card p { margin: 0; color: var(--ql-muted); }
+
+.balance-unknowns {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.balance-unknowns li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 16px;
+}
+
+.balance-unknowns li > span { flex: 1 1 16em; min-width: 0; }
+
+.balance-instrument .link-button { color: var(--ql-beam); }
 
 .balance-action-buttons,
 .balance-settle-actions {
@@ -746,9 +771,11 @@
   background: var(--ql-sunken);
 }
 
-.monthly-close-figures { display: grid; margin: 0; }
+.monthly-close-figures,
+.apart-figures { display: grid; margin: 0; }
 
-.monthly-close-figures > div {
+.monthly-close-figures > div,
+.apart-figures > div {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -758,9 +785,11 @@
   border-top: 1px solid var(--ql-border);
 }
 
-.monthly-close-figures dt { color: var(--ql-muted); }
+.monthly-close-figures dt,
+.apart-figures dt { color: var(--ql-muted); }
 
-.monthly-close-figures dd {
+.monthly-close-figures dd,
+.apart-figures dd {
   margin: 0 0 0 auto;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -2164,6 +2193,7 @@ td small { display: block; margin-top: 4px; color: var(--ql-muted); }
 .history-view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; color: var(--ql-text); }
 
 .history-chart-panel,
+.history-apart,
 .selected-month-detail {
   min-width: 0;
   padding: 16px;
@@ -2456,6 +2486,13 @@ td small { display: block; margin-top: 4px; color: var(--ql-muted); }
   background: color-mix(in srgb, var(--ql-brand) 14%, var(--ql-surface));
 }
 
+.history-bar.unknown .history-bar-value,
+.history-bar.unknown.selected .history-bar-value {
+  border: var(--ql-unmeasured-stroke);
+  border-bottom: 0;
+  background: transparent;
+}
+
 .history-bar-value b {
   position: absolute;
   bottom: calc(100% + 2px);
@@ -2475,7 +2512,10 @@ td small { display: block; margin-top: 4px; color: var(--ql-muted); }
 
 .history-chart figcaption { margin-top: 12px; color: var(--ql-muted); font-size: 14px; }
 
-.selected-month-detail h2 { margin: 0; font-size: 18px; }
+.selected-month-detail h2,
+.history-apart h2 { margin: 0; font-size: 18px; }
+
+.history-apart h3 { margin: 12px 0 0; font-size: 16px; }
 
 .selected-month-detail .friendly-heading > strong { font-size: 28px; font-variant-numeric: tabular-nums; }
 

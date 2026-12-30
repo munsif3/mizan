@@ -64,6 +64,12 @@ export interface CustomCategory {
   label: string;
   /** hex colour */
   color: string;
+  /**
+   * A one-time undertaking, such as work on a house. What it costs is shown on its
+   * own, set against any money given for it, and never judged against the promise.
+   * A credit given for it carries this category too.
+   */
+  apart?: true;
 }
 
 export type MemberId = string;

@@ -73,6 +73,8 @@ function eligibleCreditsWithin(
       if (monthOf(transaction.date) !== month) return false;
       if (transaction.direction !== "credit" || transaction.kind !== "account_credit") return false;
       if (linked.has(transaction.id) || !registeredAccount(transaction, accounts)) return false;
+      // Given for something in particular, such as house work, so it is nobody's pay.
+      if (transaction.category.startsWith("custom:")) return false;
       const owner = ownerOfTransaction(transaction, accounts);
       if (owner !== memberId && owner !== "joint") return false;
       return daysOutsideWindow(portion, month, transaction) <= windowSlackDays;

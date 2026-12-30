@@ -252,6 +252,34 @@ export function phoneMonth(
   };
 }
 
+/** Trying every mix of more rows than this proves nothing. */
+const MAX_EDGE_ROWS = 12;
+
+/**
+ * The ledger rows that together are this change in the balance, to the cent, or
+ * null. Weeks without a text leave one gap that is really every payment in
+ * between. Rows inside it all belong to it. Only a row dated on its first or last
+ * day may have happened just outside it. Reaching further would let one round
+ * amount stand in for another, and a missing payment would go unnoticed.
+ */
+function rowsBehind(gap: PhoneGap, rows: readonly Transaction[]): Transaction[] | null {
+  const signed = (txn: Transaction) => Math.round(txn.amount * 100) * (wayOf(txn) === "in" ? 1 : -1);
+  const wanted = gap.direction === "in" ? gap.cents : -gap.cents;
+  const inside = rows.filter((txn) => txn.date > gap.after && txn.date < gap.before);
+  const left = wanted - inside.reduce((sum, txn) => sum + signed(txn), 0);
+  const edges = rows.filter((txn) => txn.date === gap.after || txn.date === gap.before);
+  if (edges.length > MAX_EDGE_ROWS) return null;
+  // The total of every mix; bit n of a position says whether row n is in it.
+  const totals = edges.reduce((sums, txn) => sums.concat(sums.map((sum) => sum + signed(txn))), [0]);
+  const mix = totals.indexOf(left);
+  return mix < 0 ? null : [...inside, ...edges.filter((_, index) => mix & (1 << index))];
+}
+
+/** After this many days without a text, the change is a total of whatever moved, hardly ever one payment. */
+const LONG_GAP_DAYS = 7;
+
+export const isLongGap = (gap: PhoneGap): boolean => daysApart(gap.after, gap.before) > LONG_GAP_DAYS;
+
 /** Large movements no text and no ledger row explains, largest first; ones already recognised are gone. */
 export function phoneQuestions(
   report: PhoneReport,
@@ -269,10 +297,12 @@ export function phoneQuestions(
       const account = links.get(phoneAccountId(gap));
       const from = addDays(gap.after, -POSTING_DAYS);
       const to = addDays(gap.before, POSTING_DAYS);
-      const row = account && transactions.find((txn) => txn.accountId === account.id && !used.has(txn.id)
-        && wayOf(txn) === gap.direction && Math.round(txn.amount * 100) === gap.cents && txn.date >= from && txn.date <= to);
-      if (row) used.add(row.id);
-      return !row;
+      if (!account) return true;
+      const near = transactions.filter((txn) => txn.accountId === account.id && !used.has(txn.id) && txn.date >= from && txn.date <= to);
+      const row = near.find((txn) => wayOf(txn) === gap.direction && Math.round(txn.amount * 100) === gap.cents);
+      const behind = row ? [row] : gap.approximate ? null : rowsBehind(gap, near);
+      behind?.forEach((txn) => used.add(txn.id));
+      return !behind;
     });
 }
 

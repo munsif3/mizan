@@ -468,7 +468,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
     notice, householdMeta, syncStatus, saveNow, auth, monthlyCloses, saveMonthlyClose, setMonthlyCloses, deviceRefused, reloadPage,
   } = model.session;
   const {
-    today, todayMonth, navigationMonths, currentMonth, summary, completedMonthSummaries, efficiency, queue, history, coverageRows, selectedMonthCompleteness, transferCandidates,
+    today, todayMonth, navigationMonths, currentMonth, summary, completedMonthSummaries, efficiency, queue, history, apart, coverageRows, selectedMonthCompleteness, transferCandidates,
     contributionCandidates, incomeCandidateMap, incomeLinkedIds, money, transactionMoney, percent,
   } = model.derived;
   const {
@@ -871,6 +871,7 @@ function WorkspaceContent({ model }: { model: AppPresentationModel }) {
           <Suspense fallback={<Skeleton label="Loading history" />}>
             <HistoryView
               rows={history}
+              apart={apart}
               currentMonth={currentMonth}
               runningMonth={todayMonth}
               targetSaveRate={summary.targetSaveRate}

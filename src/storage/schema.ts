@@ -705,6 +705,7 @@ function asCustomCategory(value: unknown, index = 0): CustomCategory | null {
     id: String(raw.id ?? "") || stableId("cat", raw, index),
     label,
     color: typeof raw.color === "string" && raw.color ? raw.color : "#7b8194",
+    ...(raw.apart === true ? { apart: true as const } : {}),
   };
 }
 

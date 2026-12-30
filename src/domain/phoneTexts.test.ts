@@ -181,6 +181,42 @@ describe("phoneQuestions", () => {
     expect(ask([gap({ id: "first" }), gap({ id: "second" })], [row])).toHaveLength(1);
     expect(ask([gap({ id: "first" })], [{ ...row, direction: "credit" }])).toEqual(["first"]);
   });
+
+  describe("after months without a text", () => {
+    const row = (date: string, amount: number, direction: "debit" | "credit" = "debit") => txn({ accountId: "dfcc", amount, date, direction });
+    // Out 900,000.42 and in 200,000: one gap of 700,000.42.
+    const months = gap({ id: "months", cents: 70_000_042, after: "2026-03-11", before: "2026-11-05" });
+    const inside = [row("2026-03-12", 500_000), row("2026-06-01", 300_000.42), row("2026-08-20", 200_000, "credit")];
+
+    it("stays quiet when the statement rows add up to the change, to the cent", () => {
+      expect(ask([months], [...inside, row("2026-10-30", 100_000)])).toEqual([]);
+    });
+
+    it("still asks when a row is missing, a cent is off, or a row belongs to another account", () => {
+      expect(ask([months], inside)).toEqual(["months"]);
+      expect(ask([months], [...inside, row("2026-10-30", 100_000.01)])).toEqual(["months"]);
+      expect(ask([months], [...inside, { ...row("2026-10-30", 100_000), accountId: "peoples" }])).toEqual(["months"]);
+      expect(ask([months], [])).toEqual(["months"]);
+    });
+
+    it("works out which of the rows on the first and last days belong to it", () => {
+      const edges = [row("2026-03-11", 100_000), row("2026-03-11", 77_000), row("2026-11-05", 55_000, "credit")];
+      expect(ask([months], [...inside, ...edges])).toEqual([]);
+      expect(ask([months], [...inside, ...edges.slice(1)])).toEqual(["months"]);
+    });
+
+    it("does not let a round amount from another day stand in for a missing payment", () => {
+      expect(ask([months], [...inside, row("2026-03-10", 100_000), row("2026-11-06", 100_000)])).toEqual(["months"]);
+    });
+
+    it("never uses a row a text already announced, or one row for two gaps", () => {
+      const rows = [...inside, row("2026-10-30", 100_000)];
+      const announced = new Map([["entry", rows[3]!.id]]);
+      expect(phoneQuestions(report({ missing: [months] }), links, announced, rows, options)).toHaveLength(1);
+      expect(ask([months, { ...months, id: "again" }], rows)).toHaveLength(1);
+      expect(ask([{ ...months, approximate: true }], rows)).toEqual(["months"]);
+    });
+  });
 });
 
 describe("neverCharged", () => {
