@@ -285,6 +285,30 @@ class PhoneReportTest {
         assertNull(report.accounts.single().lastBalanceCents)
     }
 
+    private fun ntb(time: String, masked: String, amount: String, sign: String, balance: String) = BankText(
+        "NationsSMS", at(time), "CEFTS Transfer was performed on your Account No $masked for LKR $amount $sign Current Bal LKR $balance for any inquiry 0110000000",
+    )
+
+    @Test fun `one account shown with three digits and with four is one account`() {
+        val report = buildReport(listOf(
+            ntb("2026-03-01T09:00", "XXXXX234", "1,000.00", "CR", "50,000.00"),
+            ntb("2026-05-01T09:00", "0xxxx1234", "20,000.00", "DR", "30,000.00"),
+            ntb("2026-08-01T09:00", "0xxxx1234", "10,000.00", "DR", "20,000.00"),
+            ntb("2026-11-01T09:00", "XXXXX234", "5,000.00", "DR", "15,000.00"),
+        ))
+        assertEquals("1234", report.accounts.single().account.ending)
+        assertTrue(report.missing.isEmpty())
+    }
+
+    @Test fun `three digits that fit two accounts are never guessed`() {
+        val report = buildReport(listOf(
+            ntb("2026-03-01T09:00", "0xxxx1234", "1,000.00", "CR", "50,000.00"),
+            ntb("2026-03-02T09:00", "0xxxx9234", "1,000.00", "CR", "70,000.00"),
+            ntb("2026-03-03T09:00", "XXXXX234", "1,000.00", "CR", "90,000.00"),
+        ))
+        assertEquals(listOf("1234", "234", "9234"), report.accounts.map { it.account.ending })
+    }
+
     @Test fun `a transfer and its charge in one text leave nothing to ask, even when the text comes twice`() {
         fun amana(time: String, body: String) = BankText("Amana Bank", at(time), "$body Tel 0110000000")
         val transfer = "IB CEFTS Trf for LKR 5,000.00 and Charges of LKR 25.00 (EXAMPLE) debited to your A/C ***6666. Avail Bal LKR 94,975.00."

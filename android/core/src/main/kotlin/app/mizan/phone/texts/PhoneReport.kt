@@ -111,12 +111,24 @@ fun buildReport(texts: List<BankText>): PhoneReport {
     )
 }
 
-/** A text that names no account belongs to the only account that bank texts about, if there is just one. */
+/** Fewer digits than this fit too many accounts to say anything. */
+private const val MIN_ENDING = 3
+
+/**
+ * A text that names no account belongs to the only account that bank texts about,
+ * if there is just one. A bank can also mask one number two ways, "XXXXX234" in one
+ * kind of text and "0xxxx1234" in another: the shorter is the longer, unless it fits two.
+ */
 private fun withKnownEndings(entries: List<Entry>): List<Entry> {
     val known = entries.map { it.account }.filter { it.ending.isNotEmpty() }.distinct().groupBy { it.bank to it.type }
+    val whole = known.values.flatten().associateWith { short ->
+        val longer = known.getValue(short.bank to short.type).filter { it != short && it.ending.endsWith(short.ending) }
+        longer.singleOrNull()?.takeIf { short.ending.length >= MIN_ENDING } ?: short
+    }
     return entries.map { entry ->
-        val only = known[entry.account.bank to entry.account.type]?.singleOrNull()
-        if (entry.account.ending.isEmpty() && only != null) entry.copy(account = only) else entry
+        if (entry.account.ending.isNotEmpty()) return@map entry.copy(account = whole.getValue(entry.account))
+        val only = known[entry.account.bank to entry.account.type]?.map(whole::getValue)?.distinct()?.singleOrNull()
+        if (only != null) entry.copy(account = only) else entry
     }
 }
 
